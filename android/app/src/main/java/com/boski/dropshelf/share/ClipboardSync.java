@@ -4,7 +4,6 @@ import android.app.KeyguardManager;
 import android.content.*;
 import android.os.PersistableBundle;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 
 /** Reads only through a focused user action or the explicitly selected default IME. */
 final class ClipboardSync {
@@ -12,9 +11,8 @@ final class ClipboardSync {
     private static final String LABEL="DropShelf received clipboard";
     static boolean unlocked(Context c){KeyguardManager k=c.getSystemService(KeyguardManager.class);return k!=null&&!k.isDeviceLocked();}
     static boolean allowed(String text){
-        if(text==null||text.isEmpty()||text.getBytes(StandardCharsets.UTF_8).length>256*1024)return false;
-        String t=text.trim(),low=t.toLowerCase(Locale.ROOT);
-        return !t.matches("[0-9]{4,8}")&&!t.matches("[A-Z2-7]{4}(-[A-Z2-7]{4}){2,5}")&&!low.startsWith("dropshelf://pair")&&!low.contains("#pair=");
+        if(text==null||text.isEmpty()||text.length()>256*1024||text.getBytes(StandardCharsets.UTF_8).length>256*1024)return false;
+        return !ClientSafety.sensitiveClipboard(text);
     }
     static String readFocused(Context c){
         if(!unlocked(c))return null;
@@ -24,10 +22,10 @@ final class ClipboardSync {
         if(LABEL.contentEquals(d.getLabel()==null?"":d.getLabel())||"DropShelf text".contentEquals(d.getLabel()==null?"":d.getLabel())||(extras!=null&&extras.getBoolean("android.content.extra.IS_SENSITIVE",false)))return null;
         CharSequence value=clip.getItemAt(0).getText();String text=value==null?null:value.toString();return allowed(text)?text:null;
     }
-    static void apply(Context c,String text){
-        if(!allowed(text)||!unlocked(c))return;
-        try{ClipboardManager m=c.getSystemService(ClipboardManager.class);if(m==null)return;
-            ClipData clip=ClipData.newPlainText(LABEL,text);PersistableBundle flags=new PersistableBundle();flags.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(flags);m.setPrimaryClip(clip);
-        }catch(RuntimeException e){android.util.Log.w("DropShelfConnect","Clipboard write unavailable: "+e.getClass().getSimpleName());}
+    static boolean apply(Context c,String text){
+        if(!allowed(text)||!unlocked(c))return false;
+        try{ClipboardManager m=c.getSystemService(ClipboardManager.class);if(m==null)return false;
+            ClipData clip=ClipData.newPlainText(LABEL,text);PersistableBundle flags=new PersistableBundle();flags.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(flags);m.setPrimaryClip(clip);return true;
+        }catch(RuntimeException e){android.util.Log.w("DropShelfConnect","Clipboard write unavailable: "+e.getClass().getSimpleName());return false;}
     }
 }

@@ -7,3 +7,12 @@ enum RefreshCadence {
         return paused ? 4 : 3
     }
 }
+
+// MainActor-owned gate: skip overlapping maintenance ticks, not status refreshes.
+struct MaintenanceTickGate {
+    private(set) var busy = false
+    mutating func begin() -> Bool {
+        guard !busy else { return false }; busy = true; return true
+    }
+    mutating func end() { busy = false }
+}

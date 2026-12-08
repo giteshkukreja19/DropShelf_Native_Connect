@@ -38,13 +38,18 @@ final class DirectTransport implements Closeable {
         while((c=in.read())!=-1){if(c=='\r'){if(in.read()!='\n')throw new IOException("Invalid HTTP line");return b.toString("US-ASCII");}if(c=='\n'||b.size()>=8192)throw new IOException("Invalid HTTP header");b.write(c);}throw new EOFException("Peer closed connection");
     }
     Reply request(SSLSocketFactory factory,String method,String path,byte[] body,String type,int timeout,int max) throws IOException {
-        if(!method.matches("GET|POST|PUT")||!path.startsWith("/")||path.contains("\r")||path.contains("\n")||!token.matches("[A-Za-z0-9_-]*"))throw new IOException("Invalid request");
+        return request(factory,method,path,body,body==null?0:body.length,type,timeout,max);
+    }
+    /** Sends just the valid prefix of a reusable buffer. The caller owns it until return. */
+    Reply request(SSLSocketFactory factory,String method,String path,byte[] body,int bodyLength,String type,int timeout,int max) throws IOException {
+        if(bodyLength<0||(body==null?bodyLength!=0:bodyLength>body.length))throw new IOException("Invalid request body length");
+        if(!ClientSafety.request(host,port,method,path,token,label,type,body!=null))throw new IOException("Invalid request");
         try {
             connect(factory,timeout);
             String head=method+" "+path+" HTTP/1.1\r\nHost: "+host+":"+port+"\r\nConnection: keep-alive\r\nX-DS-Route: "+label+"\r\n";
             if(!token.isEmpty())head+="Authorization: Bearer "+token+"\r\n";
-            if(body!=null)head+="Content-Type: "+type+"\r\nContent-Length: "+body.length+"\r\n";
-            out.write((head+"\r\n").getBytes(StandardCharsets.US_ASCII));if(body!=null)out.write(body);out.flush();
+            if(body!=null)head+="Content-Type: "+type+"\r\nContent-Length: "+bodyLength+"\r\n";
+            out.write((head+"\r\n").getBytes(StandardCharsets.US_ASCII));if(body!=null)out.write(body,0,bodyLength);out.flush();
             String statusLine=line();if(!statusLine.matches("HTTP/1\\.[01] [0-9]{3}.*"))throw new IOException("Invalid response");int status=Integer.parseInt(statusLine.substring(9,12));
             int length=-1;boolean mustClose=statusLine.startsWith("HTTP/1.0");int headers=0;
             for(String h;(h=line()).length()!=0;){if(++headers>64)throw new IOException("Too many headers");int split=h.indexOf(':');if(split<1)throw new IOException("Invalid header");String k=h.substring(0,split).trim(),v=h.substring(split+1).trim();

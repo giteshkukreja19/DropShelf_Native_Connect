@@ -7,8 +7,8 @@ class PackageTest(unittest.TestCase):
             d=pathlib.Path(temp); key=d/'key.pem'; pub=d/'public.pem'; pkg=d/'component.zip'
             subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(key)],check=True)
             subprocess.run(['openssl','pkey','-in',str(key),'-pubout','-out',str(pub)],check=True)
-            p.make(key,pkg); m=p.verify(pub,pkg,'0.40.0',d/'stage'); self.assertEqual(m['version'],'0.42.0'); self.assertEqual((d/'stage/server.py').read_bytes(),(ROOT/'core/server.py').read_bytes())
-            with self.assertRaises(ValueError): p.verify(pub,pkg,'0.42.0')
+            p.make(key,pkg); m=p.verify(pub,pkg,'0.40.0',d/'stage'); self.assertEqual(m['version'],'0.43.0'); self.assertEqual((d/'stage/server.py').read_bytes(),(ROOT/'core/server.py').read_bytes())
+            with self.assertRaises(ValueError): p.verify(pub,pkg,'0.43.0')
             bad=d/'bad.zip'
             with zipfile.ZipFile(pkg) as a, zipfile.ZipFile(bad,'w') as b:
                 for name in a.namelist(): b.writestr(name,a.read(name)+(b'\n' if name=='server.py' else b''))

@@ -6,6 +6,8 @@ import Foundation
             if active || open || (!paused && clipboard) { precondition(value == 1) }
             else { precondition(value == (paused ? 4 : 3)) }
         } } } }
+        var gate = MaintenanceTickGate()
+        precondition(gate.begin()); precondition(!gate.begin()); gate.end(); precondition(gate.begin()); gate.end(); precondition(!gate.busy)
         print("16 scheduler combinations passed; idle nominal timer fires/minute: 60 -> 20, paused -> 15")
     }
 }

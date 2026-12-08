@@ -9,6 +9,7 @@ import SwiftUI
     public let hostAction: (String) -> Void
     public let engineAction: (String) async throws -> Void
     public let isAvailable: (String) -> Bool
+    @State private var selectedPage: String?
     @State private var confirmation: ConnectManifest.Control?
     @State private var busy = false
     @State private var errorMessage: String?
@@ -18,7 +19,16 @@ import SwiftUI
     }
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(manifest.sections) { section in
+            let pages = manifest.resolvedPages
+            if pages.count > 1 {
+                Picker("Connect page", selection: Binding(get: {
+                    pages.contains { $0.id == selectedPage } ? selectedPage ?? pages[0].id : pages[0].id
+                }, set: { selectedPage = $0 })) {
+                    ForEach(pages) { page in Text(page.title).tag(page.id) }
+                }.pickerStyle(.menu)
+            }
+            let page = pages.first { $0.id == selectedPage } ?? pages[0]
+            ForEach(manifest.sections(in: page)) { section in
                 GroupBox { VStack(alignment: .leading, spacing: 10) {
                     ForEach(section.controls) { control in row(control) }
                 }.frame(maxWidth: .infinity, alignment: .leading) } label: { Text(section.title).font(.headline) }
@@ -28,7 +38,11 @@ import SwiftUI
         .alert("Confirm Connect action", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { control in
             Button("Cancel", role: .cancel) { confirmation = nil }
             Button("Continue") { confirmation = nil; invoke(control) }
-        } message: { control in Text(control.label) }
+        } message: { control in
+            if control.action == "engine.clearHistory" { Text("Remove completed entries from shared history? Received files are kept.") }
+            else if control.action == "engine.clearLogs" { Text("Erase the shared diagnostic log? New events will continue to be recorded.") }
+            else { Text(control.label + "\n" + (control.action ?? "")) }
+        }
     }
     @ViewBuilder private func row(_ c: ConnectManifest.Control) -> some View {
         switch c.kind {
@@ -50,7 +64,7 @@ import SwiftUI
     private func invoke(_ c: ConnectManifest.Control) {
         guard let action = c.action, isAvailable(action), !busy else { return }
         if ConnectManifest.hostActions.contains(action) { hostAction(action); return }
-        guard action.hasPrefix("engine."), c.confirmation == true else { return }
+        guard manifest.allowsEngineAction(action), c.confirmation == true else { return }
         busy = true; errorMessage = nil
         Task { defer { busy = false }; do { try await engineAction(action) } catch { errorMessage = error.localizedDescription } }
     }

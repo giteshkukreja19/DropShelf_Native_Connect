@@ -6,26 +6,70 @@ import CoreLocation
 import CoreImage.CIFilterBuiltins
 import UniformTypeIdentifiers
 
-struct Device: Decodable, Identifiable, Equatable { let id: String; let name: String; let permanent: Bool; let online: Bool; var route: String? = nil; var paused: Bool? = nil }
+struct Device: Decodable, Identifiable, Equatable { let id: String; let name: String; let permanent: Bool; let online: Bool; var route: String? = nil; var paused: Bool? = nil; var connectionState: String? = nil }
 struct PairRequest: Decodable, Identifiable, Equatable { let request: String; let name: String; let pin: String; var id: String { request } }
 struct Item: Decodable, Identifiable, Equatable { let id: String; let batch: String; let name: String; let path: String?; let size: Int64; let done: Bool; let kind: String?; var owner: String? = nil; var created: Double? = nil; var offset: Int64? = nil; var stalled: Bool? = nil }
 struct DirectJoin: Decodable, Equatable { let id: String; let device: String; let ssid: String; let mode: String }
 struct DirectReturn: Decodable { let id: String; let device: String; let ack: Bool }
 struct ReturnReceipt: Decodable { let id: String }
 struct JoinCredentials: Decodable { let ssid: String; let password: String }
-struct Snapshot: Decodable { let pairings: [PairRequest]; let devices: [Device]; let received: [Item]?; let pending: [Item]; let offers: [Item]?; let historyRevision: String?; let addresses: [String]; let service: String; let directJoin: DirectJoin?; let directReturn: DirectReturn?; let macPaused: Bool? }
+struct CancelledTransfer: Decodable { let id: String; let batch: String; let owner: String; let direction: String }
+struct Snapshot: Decodable { let pairings: [PairRequest]; let devices: [Device]; let received: [Item]?; let pending: [Item]; let offers: [Item]?; let historyRevision: String?; let addresses: [String]; let service: String; let directJoin: DirectJoin?; let directReturn: DirectReturn?; let macPaused: Bool?; let cancelledTransfers: [CancelledTransfer]? }
 struct QueueResult: Decodable { let queued: Int; let batch: String }
 struct ClipboardMessage: Decodable { let text: String?; let id: String? }
 struct Ready: Decodable { let adminPort: Int }
-struct SharedEngine: Decodable { let schema: Int; let engineVersion: String; let adminPort: Int; let pid: Int; let token: String }
+struct SharedEngine: Decodable, Equatable { let schema: Int; let engineVersion: String; let adminPort: Int; let pid: Int; let token: String }
 struct ClientLease: Decodable { let primary: Bool }
-struct ComponentInfo: Decodable { let engineVersion: String; let adminAPI: Int; let peerProtocol: Int; let stateFormat: Int }
+struct ComponentInfo: Decodable { let engineVersion: String; let adminAPI: Int; let peerProtocol: Int; let stateFormat: Int; let payloadSHA256: String? }
 final class LoopbackOnly: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 }
 struct Invite: Decodable { let code: String; let expiresIn: Int }
 
 @MainActor final class Model: ObservableObject {
+    @Published var moduleManifest: ConnectManifest?
+    @Published var moduleError: String?
+    @Published var loadingModule = false
+    func loadModule() async {
+        guard ready, !loadingModule else { return }
+        loadingModule = true; moduleManifest = nil; moduleError = nil
+        defer { loadingModule = false }
+        let port = adminPort, credential = token
+        do {
+            let data = try await requestData("/ui/manifest")
+            guard ready, adminPort == port, token == credential, !Task.isCancelled else { return }
+            moduleManifest = try ConnectManifest.validated(data, expectedVersion: attachedEngine?.engineVersion ?? EngineTrustPolicy.activeBaseline)
+        } catch { moduleError = "Module UI unavailable. Retry or use the classic layout." }
+    }
+    func moduleAvailable(_ id: String) -> Bool {
+        guard ready, moduleManifest != nil else { return false }
+        if ConnectManifest.bindings.contains(id) { return primaryClient }
+        switch id {
+        case "host.wifiAccess": return primaryClient
+        case "host.sendClipboard": return trustedTarget() != nil
+        case "host.receivedFolder", "host.openLogs": return true
+        default: return !historyBusy && moduleManifest?.allowsEngineAction(id) == true
+        }
+    }
+    func moduleHostAction(_ id: String) {
+        guard moduleAvailable(id) else { return }
+        switch id {
+        case "host.wifiAccess": requestWiFiAccess()
+        case "host.sendClipboard": sendClipboardNow()
+        case "host.receivedFolder": openReceived()
+        case "host.openLogs": openLogs()
+        default: break
+        }
+    }
+    func moduleEngineAction(_ id: String) async throws {
+        guard moduleAvailable(id), moduleManifest?.allowsEngineAction(id) == true else {
+            throw NSError(domain:"ConnectModule",code:1,userInfo:[NSLocalizedDescriptionKey:"Action unavailable"])
+        }
+        historyBusy = true; defer { historyBusy = false }
+        let _: ModuleActionReply = try await request("/ui/action",body:["schema":1,"action":id])
+        message = "Connect action completed"; await refresh()
+    }
+    private struct ModuleActionReply: Decodable { let ok: Bool?; let removed: Int? }
     @Published var checkingUpdate = false
     @Published var updateResult: String?
     @Published var updateAvailable = false
@@ -90,7 +134,7 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
     @Published var permanent = true
     @Published var code = ""
     @Published var expiry = Date.distantPast
-    @Published var selected = UserDefaults.standard.string(forKey:"selectedDevice29") ?? UserDefaults.standard.string(forKey:"clipboardTarget25") ?? "" { didSet { UserDefaults.standard.set(selected,forKey:"selectedDevice29"); if oldValue != selected && autoSend { autoSend = false } } }
+    @Published var selected = UserDefaults.standard.string(forKey:"selectedDevice29") ?? UserDefaults.standard.string(forKey:"clipboardTarget25") ?? "" { didSet { UserDefaults.standard.set(selected,forKey:"selectedDevice29"); if oldValue != selected { if autoSend { autoSend = false }; if autoCopy { autoCopy = false }; appliedClipboardID = nil; lastClipboardChange = NSPasteboard.general.changeCount } } }
     @Published var message = "Starting Share Core…"
     @Published var ready = false
     @Published var pairingBusy = false
@@ -215,15 +259,29 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
     private var token = ""
     private let clientID = UUID().uuidString.replacingOccurrences(of:"-",with:"").lowercased()
     @Published private(set) var primaryClient = false
-    private var remotePaused = false
+    @Published private(set) var remotePaused = false
+    @Published private(set) var stateFresh = false
+    var globalPaused: Bool { primaryClient ? manualPause : remotePaused }
+    func deviceState(_ d: Device) -> String {
+        guard ready, stateFresh, d.online else { return "Offline" }
+        return globalPaused || d.paused == true || d.connectionState == "paused" ? "Paused" : "Connected"
+    }
     private var running = false
     private var startup: Task<Void,Never>?
     private var lastLease = Date.distantPast
     private var failureCount = 0
     private var nextStart = Date.distantPast
+    private var startupFailures = 0
+    private var attachedEngine: SharedEngine?
+    private var hostLaunchLease: EngineHostLaunchLease?
+    var runningEngineVersion: String? { ready ? attachedEngine?.engineVersion : nil }
+    private var attachmentEpoch = UUID()
+    private var leaseRenewing = false
+    @Published private(set) var pairingDecisionBusy = false
     private var state: URL!
     private var readyFile: URL!
     private var timer: Timer?
+    private var maintenanceTick = MaintenanceTickGate()
     private var polling = false
     private var trackedOutgoing: QueueResult?
     private var trackedOutgoingDevice: String?
@@ -237,6 +295,15 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
             scheduleClock(); beginAttachment()
         } catch { running=false; message="Startup: \(error.localizedDescription)" }
     }
+    private func selection() throws -> SharedEngineSelection {
+        guard let bundled=Bundle.main.url(forResource:"server",withExtension:"py") else { throw SharedEngineSelection.Failure.invalid }
+        return try SharedEngineSelection.load(state:state,bundled:bundled)
+    }
+    private func selectionStillActive() -> Bool {
+        guard let attachedEngine else { return false }
+        return SharedEngineSelection.matches(state:state,version:attachedEngine.engineVersion,digest:attachedSelectionDigest)
+    }
+    private var attachedSelectionDigest: String?
     private func descriptor() -> SharedEngine? {
         let f=state.appendingPathComponent("shared-engine.json")
         guard let attrs=try? FileManager.default.attributesOfItem(atPath:f.path),
@@ -245,38 +312,60 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
               let permissions=attrs[.posixPermissions] as? NSNumber, permissions.intValue & 0o077 == 0,
               let size=attrs[.size] as? NSNumber,size.intValue <= 4096,
               let data=try? Data(contentsOf:f),let d=try? JSONDecoder().decode(SharedEngine.self,from:data),
-              d.schema==1,d.engineVersion=="0.42.0",(1...65535).contains(d.adminPort),d.pid>1,d.pid<=Int(Int32.max),kill(Int32(d.pid),0)==0,
+              d.schema==1,(1...65535).contains(d.adminPort),d.pid>1,d.pid<=Int(Int32.max),kill(Int32(d.pid),0)==0,
               (32...256).contains(d.token.utf8.count),d.token.utf8.allSatisfy({$0>=33 && $0<=126}) else { return nil }
         return d
     }
     private func attach() async -> Bool {
-        guard let d=descriptor() else { return false }
+        guard let selected=try? selection(), let d=descriptor(), d.engineVersion==selected.version else { return false }
         adminPort=d.adminPort;token=d.token
         do {
             let info:ComponentInfo=try await request("/component/info")
-            guard info.engineVersion==d.engineVersion,info.adminAPI==1,info.peerProtocol==1,info.stateFormat==1,running,!Task.isCancelled else { return false }
+            guard info.engineVersion==d.engineVersion,EngineTrustPolicy.canAttach(version: info.engineVersion, adminAPI: info.adminAPI, peerProtocol: info.peerProtocol, stateFormat: info.stateFormat,verifiedSelection:selected.metadataSHA256 != nil), selected.payloadSHA256 == nil || selected.payloadSHA256 == info.payloadSHA256,running,!Task.isCancelled else { return false }
+            guard descriptor() == d, (try? selection()) == selected else { return false }
             let lease:ClientLease=try await request("/client/lease",body:["client":clientID,"pid":Int(ProcessInfo.processInfo.processIdentifier)])
-            guard running,!Task.isCancelled else { return false }
-            primaryClient=lease.primary;lastClipboardChange=NSPasteboard.general.changeCount;lastLease=Date();failureCount=0;ready=true;historyRevision=nil;initialSnapshot=true;publishedPause=nil;publishedWindow=nil
+            let snapshot:Snapshot=try await request("/status")
+            guard running,!Task.isCancelled,descriptor() == d,(try? selection()) == selected else { return false }
+            if attachedEngine != d { code = ""; expiry = .distantPast; pairings = [] }
+            attachedEngine=d;attachedSelectionDigest=selected.metadataSHA256;attachmentEpoch=UUID();startupFailures=0
+            remotePaused=snapshot.macPaused ?? false; manualPause=remotePaused; stateFresh=false; primaryClient=lease.primary;lastClipboardChange=NSPasteboard.general.changeCount;lastLease=Date();failureCount=0;ready=true;historyRevision=nil;initialSnapshot=true;publishedPause=nil;publishedWindow=nil
             message=primaryClient ? "Ready • Direct Wi-Fi / Local Wi-Fi" : "Ready • shared DropShelf engine"
             await publishPolicy();await refresh();return true
         } catch { return false }
     }
     private func beginAttachment() {
         guard running,startup==nil,Date()>=nextStart else { return }
+        if hostLaunchLease == nil { hostLaunchLease = EngineHostLaunchLease.acquire(state:state) }
+        guard hostLaunchLease != nil else {
+            message = "Connect engine migration or launch lock unavailable • waiting"
+            nextStart = Date().addingTimeInterval(4)
+            return
+        }
         startup=Task { [weak self] in
-            guard let self else { return };defer { self.startup=nil;self.nextStart=Date().addingTimeInterval(5) }
+            guard let self else { return };defer {
+                self.startup=nil
+                self.nextStart=Date().addingTimeInterval(EngineStartupPolicy.retryDelay(self.startupFailures))
+                if !self.ready { self.startupFailures=min(self.startupFailures+1,3) }
+            }
             if await self.attach() { return }
             guard self.running,!Task.isCancelled else { return }
             if self.process?.isRunning != true {
+                guard self.hostLaunchLease != nil else { return }
+                let lock = EngineStartupPolicy.lockState(self.state.appendingPathComponent("instance.lock").path)
+                guard lock == .available else {
+                    self.message = lock == .held ? "Another Connect engine is running • waiting for compatible attachment" : "Cannot safely inspect the Connect engine lock • check permissions"
+                    return
+                }
                 do {
-                    self.readyFile=self.state.appendingPathComponent("ready-\(UUID().uuidString).json")
-                    guard let script=Bundle.main.url(forResource:"server",withExtension:"py"),let python=Bundle.main.object(forInfoDictionaryKey:"SharePython") as? String else { throw NSError(domain:"ShareBeta",code:1) }
+                    if let old=self.readyFile { try? FileManager.default.removeItem(at:old) }; self.readyFile=self.state.appendingPathComponent("ready-\(UUID().uuidString).json")
+                    let selected=try self.selection(); let script=selected.script
+                    guard let python=Bundle.main.object(forInfoDictionaryKey:"SharePython") as? String else { throw NSError(domain:"ShareBeta",code:1) }
                     let p=Process();p.executableURL=URL(fileURLWithPath:python)
                     p.arguments=["-I","-B",script.path,"--state",self.state.path,"--ready",self.readyFile.path,"--parent-pid",String(ProcessInfo.processInfo.processIdentifier)]
                     var env=ProcessInfo.processInfo.environment;env["DROPSHELF_ADMIN_TOKEN"]=UUID().uuidString+UUID().uuidString;env["PATH"]="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin";p.environment=env
                     let log=self.state.appendingPathComponent("core.log");if !FileManager.default.fileExists(atPath:log.path){FileManager.default.createFile(atPath:log.path,contents:nil,attributes:[.posixPermissions:0o600])}
                     let out=try FileHandle(forWritingTo:log);try out.seekToEnd();p.standardOutput=out;p.standardError=out
+                    guard (try? self.selection()) == selected else { throw SharedEngineSelection.Failure.maintenance }
                     try p.run();self.process=p
                 } catch { self.message="Startup: \(error.localizedDescription)";return }
             }
@@ -286,18 +375,28 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
                 if self.process?.isRunning != true {break}
                 try? await Task.sleep(nanoseconds:250_000_000)
             }
-            self.message="Waiting for a compatible shared engine • update main Connect to 0.42.0 if running"
+            self.message="Waiting for verified shared engine"
         }
     }
     private func renewLease() async {
-        guard ready,Date().timeIntervalSince(lastLease)>=8 else { return }
+        guard ready,!leaseRenewing,Date().timeIntervalSince(lastLease)>=8 else { return }
+        let epoch=attachmentEpoch
+        leaseRenewing=true; defer { leaseRenewing=false }
         lastLease=Date()
         do { let lease:ClientLease=try await request("/client/lease",body:["client":clientID,"pid":Int(ProcessInfo.processInfo.processIdentifier)])
-            if primaryClient != lease.primary { primaryClient=lease.primary;publishedPause=nil;publishedWindow=nil;lastClipboardChange=NSPasteboard.general.changeCount;initialSnapshot=true }
-        } catch { loseConnection() }
+            guard ready,attachmentEpoch == epoch else { return }
+            if primaryClient != lease.primary {
+                if lease.primary {
+                    let snapshot:Snapshot=try await request("/status")
+                    guard ready,attachmentEpoch == epoch else { return }
+                    remotePaused=snapshot.macPaused ?? false; manualPause=remotePaused
+                }
+                primaryClient=lease.primary;publishedPause=nil;publishedWindow=nil;lastClipboardChange=NSPasteboard.general.changeCount;initialSnapshot=true
+            }
+        } catch { if ready,attachmentEpoch == epoch { loseConnection() } }
     }
     private func loseConnection() {
-        ready=false;primaryClient=false;message="Reconnecting to shared engine…";nextStart=Date();beginAttachment()
+        attachmentEpoch=UUID();ready=false;stateFresh=false;primaryClient=false;moduleManifest=nil;message="Reconnecting to shared engine…";nextStart=Date();beginAttachment()
     }
     private func scheduleClock() {
         timer?.invalidate()
@@ -305,58 +404,111 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
         // Keep the fast clipboard/transfer cadence only when it is useful.
         let windowOpen=NSApp.windows.contains { $0.isVisible && !$0.isMiniaturized && $0.canBecomeMain }
         let active=sending || !pending.isEmpty || pendingOfferCount>0 || directWiFiName != nil || switchingWiFi || !code.isEmpty
-        let interval=RefreshCadence.interval(active:active,windowOpen:windowOpen,paused:connectionPaused,clipboardEnabled:autoCopy || autoSend)
+        let clipboardReady=ready && stateFresh && devices.contains { $0.id == selected && $0.permanent && $0.online }
+        let interval=RefreshCadence.interval(active:active,windowOpen:windowOpen,paused:connectionPaused,clipboardEnabled:clipboardReady && (autoCopy || autoSend))
         let clock=Timer(timeInterval:interval,repeats:false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.running else { return }
                 self.scheduleClock()
-                if !self.ready { self.beginAttachment(); return }; await self.renewLease(); if self.ready && self.primaryClient { await self.publishPolicy(); self.checkClipboard(); await self.receiveClipboard() }
+                guard self.maintenanceTick.begin() else { return }
+                defer { self.maintenanceTick.end() }
+                if self.ready {
+                    // Cheap pointer gate on each tick; full cryptographic verification at attachment.
+                    if !self.selectionStillActive() { self.loseConnection(); return }
+                }
+                if !self.ready { self.beginAttachment(); return }
+                let epoch = self.attachmentEpoch
+                await self.renewLease()
+                if self.running && self.ready && self.primaryClient && self.attachmentEpoch == epoch {
+                    await self.publishPolicy()
+                    guard self.running, self.ready, self.primaryClient, self.attachmentEpoch == epoch else { return }
+                    self.checkClipboard(); await self.receiveClipboard()
+                }
             }
             Task { @MainActor in await self?.timedRefresh() }
         }
         clock.tolerance=interval*0.15;RunLoop.main.add(clock,forMode:.common);timer=clock
     }
-    func stop() { running=false;startup?.cancel();timer?.invalidate();timer=nil;ready=false;primaryClient=false;process=nil; if let f=readyFile {try? FileManager.default.removeItem(at:f)} }
-    func retryCore() { guard !ready else { return };nextStart=Date();beginAttachment() }
+    func stop() { attachmentEpoch=UUID();running=false;startup?.cancel();timer?.invalidate();timer=nil;ready=false;primaryClient=false;moduleManifest=nil;process=nil; if let f=readyFile {try? FileManager.default.removeItem(at:f)} }
+    func retryCore() { guard !ready else { return };startupFailures=0;nextStart=Date();beginAttachment() }
     private func request<T: Decodable>(_ path: String, body: [String: Any]? = nil) async throws -> T {
-        var r = URLRequest(url: URL(string: "http://127.0.0.1:\(adminPort)\(path)")!); r.timeoutInterval = path.hasPrefix("/status") || path.hasPrefix("/clipboard-") || path.hasPrefix("/client/") || path.hasPrefix("/component/") ? 4 : 300
+        let data = try await requestData(path, body: body)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+    private func requestData(_ path: String, body: [String: Any]? = nil) async throws -> Data {
+        if ready && !selectionStillActive() { throw SharedEngineSelection.Failure.maintenance }
+        let epoch = attachmentEpoch, port = adminPort, credential = token, wasReady = ready
+        var r = URLRequest(url: URL(string: "http://127.0.0.1:\(adminPort)\(path)")!); r.timeoutInterval = path.hasPrefix("/status") || path.hasPrefix("/clipboard-") || path.hasPrefix("/client/") || path.hasPrefix("/component/") || path.hasPrefix("/ui/") ? 4 : (["/invite", "/approve"].contains(path) ? 10 : 300)
         r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let body = body { r.httpMethod = "POST"; r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.httpBody = try JSONSerialization.data(withJSONObject: body) }
         let (data,response) = try await session.data(for: r)
+        guard EngineStartupPolicy.acceptsResponse(requestEpoch:epoch,currentEpoch:attachmentEpoch,
+            sameEndpoint:adminPort == port && token == credential,running:running,
+            cancelled:Task.isCancelled,selectionValid:!wasReady || (ready && selectionStillActive())) else {
+            throw SharedEngineSelection.Failure.maintenance
+        }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { let detail = (try? JSONSerialization.jsonObject(with: data) as? [String:Any])?["error"] as? String ?? "Request failed"; throw NSError(domain: "ShareBeta", code: 2, userInfo: [NSLocalizedDescriptionKey:detail]) }
-        return try JSONDecoder().decode(T.self, from: data)
+        return data
     }
     func refresh() async {
-        guard ready, !polling else { return }; polling = true; defer { polling = false }
-        do { let s: Snapshot = try await request(historyRevision.map { "/status?history=\($0)" } ?? "/status"); if pairings != s.pairings { pairings = s.pairings }; if devices != s.devices { devices = s.devices }; if let items = s.received, received != items { if directWiFiName != nil { let oldIDs=Set(received.map(\.id)); if items.contains(where: { !oldIDs.contains($0.id) }) { sawDirectTransfer=true; idleSince=nil } }; received = items };
+        guard ready, !polling else { return }; let epoch=attachmentEpoch; polling = true; defer { polling = false }
+        do { let s: Snapshot = try await request(historyRevision.map { "/status?history=\($0)" } ?? "/status"); guard ready,attachmentEpoch == epoch else { return }; stateFresh=true; if pairings != s.pairings { pairings = s.pairings }; if devices != s.devices { devices = s.devices }; if let items = s.received, received != items { if directWiFiName != nil { let oldIDs=Set(received.map(\.id)); if items.contains(where: { !oldIDs.contains($0.id) }) { sawDirectTransfer=true; idleSince=nil } }; received = items };
             for item in (s.received ?? []) where item.kind == "text" && !seenText.contains(item.id) {
                 seenText.insert(item.id)
                 if primaryClient && !initialSnapshot && autoCopy && !connectionPaused && item.owner == selected && devices.contains(where: { $0.id == selected && $0.permanent }) { copyText(item) }
             }
-            initialSnapshot = false; remotePaused=s.macPaused ?? false; failureCount=0; if networkAddresses != s.addresses { networkAddresses = s.addresses }; if pending != s.pending { pending = s.pending }; if let items = s.offers, offers != items { if directWiFiName != nil { let oldPending=Set(offers.filter{!$0.done}.map(\.id)); if items.contains(where: { $0.done && oldPending.contains($0.id) }) { sawDirectTransfer=true; idleSince=nil } }; offers = items }; historyRevision=s.historyRevision; if let tracking = trackedOutgoing { let batch = offers.filter { $0.batch == tracking.batch }; if batch.count == tracking.queued { let remaining = batch.filter { !$0.done }.count; if message.hasPrefix("Queued ") || message.hasPrefix("Outgoing queue:") { message = remaining == 0 ? "Delivered • \(tracking.queued) file(s) verified by phone" : "Outgoing queue: \(remaining) of \(tracking.queued) pending" }; if remaining == 0 { trackedOutgoing = nil } } else if let owner = trackedOutgoingDevice, !s.devices.contains(where: { $0.id == owner }) { trackedOutgoing = nil; trackedOutgoingDevice = nil; message = "Outgoing batch cancelled • pairing ended" } }; if host.isEmpty, let address = s.addresses.first { host = address }; if !devices.contains(where: {$0.id == selected}) { selected = devices.first?.id ?? "" }; if !code.isEmpty && Date() > expiry { code = "" }; if message == "Core status temporarily unavailable" { message = "Ready • Direct Wi-Fi / Local Wi-Fi" }; if primaryClient { considerJoin(s.directJoin); monitorDirect(s.directReturn) } }
-        catch { failureCount += 1;message="Core status temporarily unavailable";if failureCount>=2 {loseConnection()} }
+            initialSnapshot = false; remotePaused=s.macPaused ?? false; if !primaryClient && manualPause != remotePaused { manualPause=remotePaused }; failureCount=0; if networkAddresses != s.addresses { networkAddresses = s.addresses }; if pending != s.pending { pending = s.pending }; if let items = s.offers, offers != items { if directWiFiName != nil { let oldPending=Set(offers.filter{!$0.done}.map(\.id)); if items.contains(where: { $0.done && oldPending.contains($0.id) }) { sawDirectTransfer=true; idleSince=nil } }; offers = items }; historyRevision=s.historyRevision; if let tracking = trackedOutgoing { let batch = offers.filter { $0.batch == tracking.batch }; if s.cancelledTransfers?.contains(where: { $0.batch == tracking.batch && $0.direction == "outgoing" }) == true { trackedOutgoing=nil; trackedOutgoingDevice=nil; message="Outgoing batch cancelled • completed files kept" } else if batch.count == tracking.queued { let remaining = batch.filter { !$0.done }.count; if message.hasPrefix("Queued ") || message.hasPrefix("Outgoing queue:") { message = remaining == 0 ? "Delivered • \(tracking.queued) file(s) verified by phone" : "Outgoing queue: \(remaining) of \(tracking.queued) pending" }; if remaining == 0 { trackedOutgoing = nil } } else if let owner = trackedOutgoingDevice, !s.devices.contains(where: { $0.id == owner }) { trackedOutgoing = nil; trackedOutgoingDevice = nil; message = "Outgoing batch cancelled • pairing ended" } }; if host.isEmpty, let address = s.addresses.first { host = address }; if !devices.contains(where: {$0.id == selected}) { selected = devices.first?.id ?? "" }; if !code.isEmpty && (Date() > expiry || !s.pairings.isEmpty) { code = "" }; if message == "Core status temporarily unavailable" { message = "Ready • Direct Wi-Fi / Local Wi-Fi" }; if primaryClient { considerJoin(s.directJoin); monitorDirect(s.directReturn) } }
+        catch { guard ready,attachmentEpoch == epoch else { return }; stateFresh=false;failureCount += 1;message="Core status temporarily unavailable";if failureCount>=2 {loseConnection()} }
     }
-    func pair() { guard ready, !pairingBusy, pairings.isEmpty else { return }; pairingBusy = true; Task { defer { pairingBusy = false }; do { let i: Invite = try await request("/invite", body:["opaque":true,"permanent":permanent]); code = i.code; expiry = Date().addingTimeInterval(Double(i.expiresIn)); message = "Enter code or scan QR within two minutes" } catch { message = error.localizedDescription } } }
-    func approve(_ p: PairRequest, _ allow: Bool) { Task { do { let _: [String:Bool] = try await request("/approve",body:["request":p.request,"approve":allow]); code = ""; message = allow ? "Approved • phone will finish pairing" : "Pairing declined"; await refresh() } catch { message = error.localizedDescription } } }
+    func pair() {
+        guard ready, !pairingBusy, !pairingDecisionBusy, pairings.isEmpty else { return }
+        let epoch=attachmentEpoch, mode=permanent
+        pairingBusy=true
+        Task {
+            defer { pairingBusy=false }
+            do {
+                let snapshot:Snapshot=try await request("/status")
+                guard ready,attachmentEpoch == epoch else { return }
+                pairings=snapshot.pairings
+                guard pairings.isEmpty else { code="";message="Review the pending pairing request first";return }
+                let invite:Invite=try await request("/invite",body:["opaque":true,"permanent":mode])
+                guard ready,attachmentEpoch == epoch else { return }
+                code=invite.code;expiry=Date().addingTimeInterval(Double(invite.expiresIn));message="Enter code or scan QR within two minutes"
+            } catch { if ready,attachmentEpoch == epoch { message=error.localizedDescription } }
+        }
+    }
+    func approve(_ p: PairRequest, _ allow: Bool) {
+        guard ready,!pairingDecisionBusy,!pairingBusy,pairings.contains(p) else { return }
+        let epoch=attachmentEpoch;pairingDecisionBusy=true
+        Task {
+            defer { pairingDecisionBusy=false }
+            do {
+                let _: [String:Bool]=try await request("/approve",body:["request":p.request,"approve":allow])
+                guard ready,attachmentEpoch == epoch else { return }
+                code="";message=allow ? "Approved • phone will finish pairing" : "Pairing declined";await refresh()
+            } catch { if ready,attachmentEpoch == epoch { message=error.localizedDescription;await refresh() } }
+        }
+    }
     func copyText(_ item: Item) { guard item.kind == "text", item.size <= 262144, let path=item.path, let text=try? String(contentsOfFile:path,encoding:.utf8) else { return }; NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text,forType:.string); lastClipboardChange = NSPasteboard.general.changeCount; message = "Received text copied" }
-    func sendText() { guard !connectionPaused, !switchingWiFi, !requestingReturn, returnID == nil else { message="Resume connection first"; return }; let text=outgoingText, device=selected; Task { do { let _: [String:Int] = try await request("/queue-text",body:["device":device,"text":text]); outgoingText = ""; message="Text queued"; await refresh() } catch { message=error.localizedDescription } } }
+    func sendText() { guard ready,stateFresh else { message="Shared engine unavailable"; return }; guard !connectionPaused, !switchingWiFi, !requestingReturn, returnID == nil else { message="Resume connection first"; return }; let text=outgoingText, device=selected; Task { do { let _: [String:Int] = try await request("/queue-text",body:["device":device,"text":text]); outgoingText = ""; message="Text queued"; await refresh() } catch { message=error.localizedDescription } } }
     func copyPairCode() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code,forType:.string); lastClipboardChange=NSPasteboard.general.changeCount }
     func trustedTarget() -> Device? {
-        guard !connectionPaused else { return nil }
+        guard ready,stateFresh,!connectionPaused else { return nil }
         if let d=devices.first(where:{$0.id==selected && $0.permanent && $0.online}) { return d }
         guard selected.isEmpty else { return nil }; let candidates=devices.filter{$0.permanent && $0.online}; return candidates.count==1 ? candidates[0] : nil
     }
     func receiveClipboard() async {
-        guard ready, primaryClient, autoCopy, !connectionPaused, !clipboardReceiving, !clipboardSending, let target=devices.first(where: { $0.id == selected && $0.permanent }) else { return }
+        guard ready, stateFresh, primaryClient, autoCopy, !connectionPaused, !clipboardReceiving, !clipboardSending, let target=devices.first(where: { $0.id == selected && $0.permanent }) else { return }
         clipboardReceiving = true; defer { clipboardReceiving = false }
         do {
-            let before = NSPasteboard.general.changeCount
+            let before = NSPasteboard.general.changeCount, epoch = attachmentEpoch
             let result: ClipboardMessage = try await request("/clipboard-read",body:["device":target.id])
-            guard primaryClient, autoCopy, !connectionPaused, selected == target.id, let id=result.id, let text=result.text, !text.isEmpty, text.utf8.count <= 262144 else { return }
+            guard ready, stateFresh, attachmentEpoch == epoch, primaryClient, autoCopy, !connectionPaused, selected == target.id, let id=result.id, let text=result.text, !text.isEmpty, text.utf8.count <= 262144, !ClipboardPrivacy.sensitive(text) else { return }
             if appliedClipboardID != id {
                 guard NSPasteboard.general.changeCount == before else { return }
                 let pb=NSPasteboard.general; pb.clearContents()
                 guard pb.setString(text,forType:.string) else { message="Could not update Mac clipboard"; return }
+                pb.setData(Data(), forType:NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"))
                 lastClipboardChange=pb.changeCount; appliedClipboardID=id
                 message="Clipboard received from \(target.name)"
             }
@@ -364,21 +516,20 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
         } catch { /* Retain undelivered text in its short-lived mailbox. */ }
     }
     func queueClipboard(_ text: String, to device: Device) {
-        guard !connectionPaused, !clipboardSending, ready, device.permanent, device.online, device.route != "Private VPN", !text.isEmpty, text.utf8.count <= 262144 else { return }
+        guard !connectionPaused, !clipboardSending, ready, stateFresh, device.permanent, device.online, device.route != "Private VPN", !text.isEmpty, text.utf8.count <= 262144 else { return }
         clipboardSending=true
-        Task { defer { clipboardSending=false }; do { let _: [String:Int] = try await request("/clipboard-send",body:["device":device.id,"text":text]); message="Clipboard queued for \(device.name)"; await refresh() } catch { message="Clipboard send failed: \(error.localizedDescription)" } }
+        let epoch=attachmentEpoch, initialSelection=selected
+        Task { defer { clipboardSending=false }; guard ready, stateFresh, attachmentEpoch == epoch, selected == initialSelection, !connectionPaused, devices.contains(where: { $0.id == device.id && $0.permanent && $0.online && $0.route != "Private VPN" }) else { return }; do { let _: [String:Int] = try await request("/clipboard-send",body:["device":device.id,"text":text]); message="Clipboard queued for \(device.name)"; await refresh() } catch { message="Clipboard send failed: \(error.localizedDescription)" } }
     }
     func sendClipboardNow() { let pb = NSPasteboard.general; let types = Set((pb.types ?? []).map(\.rawValue)); guard types.isDisjoint(with:["org.nspasteboard.ConcealedType","org.nspasteboard.TransientType","org.nspasteboard.AutoGeneratedType"]), let target=trustedTarget(), let text=pb.string(forType:.string) else { message="Copy text and connect a trusted phone first"; return }; queueClipboard(text,to:target) }
     func checkClipboard() {
-        guard primaryClient, autoSend else { return }
+        guard primaryClient, autoSend, !clipboardReceiving else { return }
         let pb=NSPasteboard.general, change=pb.changeCount
         guard change != lastClipboardChange, !clipboardSending else { return }; lastClipboardChange=change
         guard autoSend, !connectionPaused, !clipboardSending, let target=devices.first(where: { $0.id == selected && $0.permanent && $0.online && $0.route != "Private VPN" }) else { return }
         let types=Set((pb.types ?? []).map(\.rawValue))
         guard types.isDisjoint(with:["org.nspasteboard.ConcealedType","org.nspasteboard.TransientType","org.nspasteboard.AutoGeneratedType"]), let text=pb.string(forType:.string), !text.isEmpty, text.utf8.count <= 262144 else { return }
-        let clean=text.trimmingCharacters(in:.whitespacesAndNewlines)
-        // Best-effort privacy filter. Not a password detector; explicit opt-in only.
-        guard clean.range(of:"^[0-9]{4,8}$",options:.regularExpression)==nil, clean.range(of:"^[A-Z2-7]{4}(-[A-Z2-7]{4}){2,5}$",options:.regularExpression)==nil, !clean.lowercased().hasPrefix("dropshelf://pair"), !clean.lowercased().contains("#pair=") else { return }
+        guard !ClipboardPrivacy.sensitive(text) else { return }
         queueClipboard(text,to:target)
     }
     func choose() { let p = NSOpenPanel(); p.allowsMultipleSelection = true; p.canChooseDirectories = false; if p.runModal() == .OK { add(p.urls) } }
@@ -428,6 +579,7 @@ struct Invite: Decodable { let code: String; let expiresIn: Int }
         }
     }
     func openLogs() { guard let state=state else { return }; NSWorkspace.shared.activateFileViewerSelecting([state.appendingPathComponent("core.log")]) }
+    var receivingFolderPath: String { receivedRoot?.appendingPathComponent("Files", isDirectory:true).path ?? "Not available" }
     private var receivedRoot: URL? { state?.appendingPathComponent("Received", isDirectory:true) }
     private func reportFileError(_ action: String, _ error: Error) {
         fileActionError = "\(action): \(error.localizedDescription)"
@@ -517,11 +669,12 @@ struct ConnectBrandIcon: View {
         } else { Image(systemName:"arrow.left.arrow.right.circle.fill").font(.system(size:30)).foregroundStyle(.blue) }
     }
 }
-struct Content: View {
+@MainActor struct Content: View {
     @ObservedObject var m: Model
     @State private var confirmCleanup = false
     @State private var clearingLogs = false
     @State private var historyLimit = 30
+    @State private var showModule = false
     private func fileIcon(_ item: Item) -> String {
         guard item.done else { return "arrow.down.circle" }
         switch URL(fileURLWithPath:item.name).pathExtension.lowercased() {
@@ -537,47 +690,44 @@ struct Content: View {
     private func fileTint(_ item: Item) -> Color {
         switch fileIcon(item) { case "photo": return .teal; case "film","waveform": return .purple; case "archivebox": return .orange; case "doc.richtext": return .red; default: return .blue }
     }
-    var body: some View {
-        VStack(alignment:.leading, spacing:14) {
-            HStack { ConnectBrandIcon(); VStack(alignment:.leading) { Text("DropShelf Connect").font(.title2.bold()); Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown") · Private device connection").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(m.connectionPaused ? "Paused" : m.devices.contains(where:{$0.online}) ? "Connected" : "Offline",systemImage:m.connectionPaused ? "pause.circle.fill" : m.devices.contains(where:{$0.online}) ? "checkmark.circle.fill" : "circle.dashed").font(.caption.weight(.semibold)).foregroundStyle(m.connectionPaused ? Color.orange : m.devices.contains(where:{$0.online}) ? Color.green : Color.secondary).padding(.horizontal,10).padding(.vertical,6).background(.thinMaterial,in:Capsule()) }
-            HStack(alignment:.top,spacing:16) {
-                ScrollView {
-                VStack(alignment:.leading, spacing:10) {
-                    Text("Pair Android").font(.headline)
+    private var pairingSlot: some View {
+        VStack(alignment:.leading, spacing: 8) {
                     Text("Pair on the same local network. No address needed.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                     Text("Connection type").font(.caption).foregroundStyle(.secondary)
                     Picker("Connection type",selection:$m.permanent) { Text("Trusted device").tag(true); Text("One-time (1 hour)").tag(false) }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:.infinity).accessibilityLabel("Connection type")
-                    Button("Generate secure code") { m.pair() }.disabled(!m.ready || m.pairingBusy || !m.pairings.isEmpty)
+                    Button("Generate secure code") { m.pair() }.disabled(!m.ready || m.pairingBusy || m.pairingDecisionBusy || !m.pairings.isEmpty)
                     if !m.code.isEmpty { QR(text:m.code); Text(m.code).font(.system(.callout,design:.monospaced)).textSelection(.enabled).lineLimit(2); Button("Copy pairing code") { m.copyPairCode() }; Text("Single-use • 2 min • keep private").font(.caption) }
-                    ForEach(m.pairings) { p in VStack(alignment:.leading) { Text("Verify \(p.name)").font(.headline); Text(p.pin).font(.title.monospacedDigit()); Text("Match the code on your phone.").font(.caption); HStack { Button("Decline") { m.approve(p,false) }; Button("Approve") { m.approve(p,true) }.buttonStyle(.borderedProminent) } } }
-                    Text("Direct Wi-Fi").font(.headline)
-                    Text("Start a private network on Android. Approve the join here, or join manually if the original Wi-Fi is unavailable.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                    Toggle("Auto-join selected trusted phone",isOn:$m.autoJoin).disabled(!m.primaryClient).font(.caption)
-                    Toggle("Return to previous Wi-Fi after transfers",isOn:$m.autoReturn).disabled(!m.primaryClient).font(.caption)
-                    if m.autoReturn { Text("Returns after 60 seconds with no pending files.").font(.caption2).foregroundStyle(.secondary) }
-                    Button("Allow Wi-Fi discovery") { m.requestWiFiAccess() }.font(.caption)
+                    ForEach(m.pairings) { p in VStack(alignment:.leading) { Text("Verify \(p.name)").font(.headline); Text(p.pin).font(.title.monospacedDigit()); Text("Match the code on your phone.").font(.caption); HStack { Button("Decline") { m.approve(p,false) }; Button("Approve") { m.approve(p,true) }.buttonStyle(.borderedProminent) }.disabled(!m.ready || m.pairingDecisionBusy || m.pairingBusy) } }
+        }
+    }
+    private var directSlot: some View {
+        VStack(alignment:.leading, spacing: 8) {
                     if let offer = m.directJoin {
                         Text("Join \(offer.ssid)").font(.callout).lineLimit(2)
                         HStack { Button("Join") { m.joinDirect(offer) }.buttonStyle(.borderedProminent).disabled(!m.canSwitchWiFi || m.directWiFiName != nil); Button("Dismiss") { m.ignoreJoin(offer) } }
                     }
                     if m.switchingWiFi { ProgressView().controlSize(.small) }
                     if let name = m.directWiFiName { Text("Joined \(name) • verify phone status").font(.caption).foregroundStyle(.secondary).lineLimit(2); if m.previousWiFi != nil { Button("Return to previous Wi-Fi") { m.requestReturn() }.disabled(!m.canSwitchWiFi) }; Button("Clear direct session") { m.clearDirectSession() }.disabled(!m.canSwitchWiFi) }
+        }
+    }
+    private var diagnosticsSlot: some View {
+        VStack(alignment:.leading, spacing: 8) {
                     DisclosureGroup("Connection diagnostics") {
                         ForEach(m.networkAddresses, id: \.self) { address in
                             HStack { Text(address).font(.caption.monospaced()).textSelection(.enabled); Spacer(); Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address,forType:.string) }.buttonStyle(.borderless) }
                         }
                         Text("If automatic discovery fails, enter the hotspot-side Mac address in Android Settings.").font(.caption2).foregroundStyle(.secondary)
                     }.font(.caption)
-                    Text("Devices").font(.headline)
-                    Button(m.manualPause ? "Resume connection" : "Pause connection") { m.manualPause.toggle() }.disabled(!m.ready || !m.primaryClient)
+        }
+    }
+    private var devicesSlot: some View {
+        VStack(alignment:.leading, spacing: 8) {
                     if m.connectionPaused { Text("Paused · pairing retained").font(.caption).foregroundStyle(.secondary) }
-                    ForEach(m.devices) { d in HStack { Circle().fill(d.online ? Color.green : Color.gray).frame(width:8,height:8); Text(d.name).lineLimit(2).truncationMode(.tail).help(d.name).frame(maxWidth:.infinity,alignment:.leading); VStack(alignment:.trailing,spacing:2) { Text(d.paused == true || m.manualPause ? "Paused" : d.online ? "Connected" : "Offline").font(.caption).foregroundStyle(d.online ? Color.green : Color.secondary); Text(d.permanent ? "Trusted" : "Temporary").font(.caption2); if d.online, let route=d.route, !route.isEmpty { Text(route).font(.caption2).foregroundStyle(.secondary) } }.fixedSize(horizontal:true,vertical:false); Button { m.revoke(d) } label: { Image(systemName:"xmark.circle") }.buttonStyle(.borderless).help("Forget device") } }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
-                }.frame(width:300, alignment:.topLeading)
-                Divider()
-                ScrollView {
-                    LazyVStack(alignment:.leading,spacing:12) {
-                        Text("Send shelf").font(.headline)
+                    ForEach(m.devices) { d in HStack { Circle().fill(m.deviceState(d) == "Connected" ? Color.green : Color.gray).frame(width:8,height:8); Text(d.name).lineLimit(2).truncationMode(.tail).help(d.name).frame(maxWidth:.infinity,alignment:.leading); VStack(alignment:.trailing,spacing:2) { Text(m.deviceState(d)).font(.caption).foregroundStyle(m.deviceState(d) == "Connected" ? Color.green : Color.secondary); Text(d.permanent ? "Trusted" : "Temporary").font(.caption2); if m.deviceState(d) == "Connected", let route=d.route, !route.isEmpty { Text(route).font(.caption2).foregroundStyle(.secondary) } }.fixedSize(horizontal:true,vertical:false); Button { m.revoke(d) } label: { Image(systemName:"xmark.circle") }.buttonStyle(.borderless).help("Forget device") } }
+        }
+    }
+    private var sendSlot: some View {
+        VStack(alignment:.leading, spacing: 8) {
                         VStack(alignment:.leading,spacing:6) {
                             if m.files.isEmpty { Text("Drop files here or choose files").foregroundStyle(.secondary).frame(maxWidth:.infinity,minHeight:70) }
                             ForEach(m.files,id:\.self) { f in HStack { Image(systemName:"doc"); Text(f.lastPathComponent).lineLimit(1); Spacer(); Button { m.files.removeAll{$0==f} } label:{Image(systemName:"xmark")}.buttonStyle(.borderless).disabled(m.sending) } }
@@ -586,11 +736,15 @@ struct Content: View {
                         if !m.offers.isEmpty { Text("Outgoing: \(m.pendingOfferCount) pending · \(m.offers.count-m.pendingOfferCount) received").font(.caption).foregroundStyle(.secondary) }
                         TextField("Text to send",text:$m.outgoingText).textFieldStyle(.roundedBorder)
                         HStack { Button("Paste clipboard") { m.outgoingText = NSPasteboard.general.string(forType:.string) ?? "" }; Button("Send text") { m.sendText() }.disabled(m.outgoingText.isEmpty || m.selected.isEmpty || m.connectionPaused) }
-                        Divider(); Toggle("Automatically receive phone clipboard",isOn:$m.autoCopy).disabled(!m.primaryClient)
-                        Toggle("Automatically send copied Mac text to trusted phone",isOn:$m.autoSend).disabled(!m.primaryClient)
-                        Text("Text only · trusted devices · works with the window closed. Copied secrets may still be shared; turn off sync before copying private content.").font(.caption).foregroundStyle(.secondary)
-                        Button("Send clipboard to phone") { m.sendClipboardNow() }.disabled(m.trustedTarget()==nil)
-                        HStack { Text("Receiving shelves").font(.headline); Spacer(); Button("Clear history") { clearingLogs = false; confirmCleanup = true }.disabled(!m.ready || m.historyBusy || m.received.isEmpty); Button("Received folder") { m.openReceived() }.disabled(!m.ready) }
+        }
+    }
+    private var historySlot: some View {
+        LazyVStack(alignment:.leading, spacing: 8) {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text("Received files location").font(.caption.weight(.medium))
+                            Text(m.receivingFolderPath).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(2).help(m.receivingFolderPath)
+                            Text("Custom locations require the next compatible shared engine.").font(.caption2).foregroundStyle(.secondary)
+                        }
                         Text("Clearing history keeps downloaded files in the received folder.").font(.caption).foregroundStyle(.secondary)
                         let groups = m.historyGroups()
                         if groups.isEmpty { Text("Files sent from Android appear here automatically.").foregroundStyle(.secondary).font(.callout) }
@@ -640,10 +794,81 @@ struct Content: View {
                                 }.padding(10).frame(maxWidth:.infinity,alignment:.leading).background(.thinMaterial,in:RoundedRectangle(cornerRadius:8))
                         }
                         if groups.count>visibleLimit { Button("Show more history (\(groups.count-visibleLimit) remaining)") { historyLimit=visibleLimit+30 }.buttonStyle(.bordered).frame(maxWidth:.infinity) }
+        }
+    }
+    private func moduleBinding(_ key: String) -> Binding<Bool>? {
+        switch key {
+        case "autoJoin": return $m.autoJoin
+        case "autoReturn": return $m.autoReturn
+        case "manualPause": return $m.manualPause
+        case "autoCopy": return $m.autoCopy
+        case "autoSend": return $m.autoSend
+        default: return nil
+        }
+    }
+    private func moduleSlot(_ key: String) -> AnyView? {
+        switch key {
+        case "pairing": return AnyView(pairingSlot)
+        case "directNetwork": return AnyView(directSlot)
+        case "devices": return AnyView(devicesSlot)
+        case "sendShelf": return AnyView(sendSlot)
+        case "receivedHistory": return AnyView(historySlot)
+        case "diagnostics": return AnyView(diagnosticsSlot)
+        default: return nil
+        }
+    }
+    private var moduleLayout: some View {
+        ScrollView {
+            VStack(alignment:.leading, spacing:12) {
+                if let manifest = m.moduleManifest, m.ready {
+                    ConnectManifestView(manifest: manifest, bindingFor: moduleBinding, slotFor: moduleSlot,
+                        hostAction: m.moduleHostAction, engineAction: { try await m.moduleEngineAction($0) }, isAvailable: m.moduleAvailable)
+                } else {
+                    Text(m.moduleError ?? (m.ready ? "Loading module interface…" : "Waiting for the shared engine"))
+                        .foregroundStyle(.secondary)
+                    Button("Reload module") { Task { await m.loadModule() } }.disabled(!m.ready || m.loadingModule)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(4)
+        }.task(id: m.ready) { if m.ready { await m.loadModule() } }
+    }
+    var body: some View {
+        VStack(alignment:.leading, spacing:14) {
+            HStack { ConnectBrandIcon(); VStack(alignment:.leading) { Text("DropShelf Connect").font(.title2.bold()); Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown") · Engine \(m.runningEngineVersion ?? "Not running")").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(m.connectionPaused ? "Paused" : m.devices.contains(where:{$0.online}) ? "Connected" : "Offline",systemImage:m.connectionPaused ? "pause.circle.fill" : m.devices.contains(where:{$0.online}) ? "checkmark.circle.fill" : "circle.dashed").font(.caption.weight(.semibold)).foregroundStyle(m.connectionPaused ? Color.orange : m.devices.contains(where:{$0.online}) ? Color.green : Color.secondary).padding(.horizontal,10).padding(.vertical,6).background(.thinMaterial,in:Capsule()) }
+            if showModule { moduleLayout } else {
+            HStack(alignment:.top,spacing:16) {
+                ScrollView {
+                VStack(alignment:.leading, spacing:10) {
+                    Text("Pair Android").font(.headline)
+                    pairingSlot
+                    Text("Direct Wi-Fi").font(.headline)
+                    Text("Start a private network on Android. Approve the join here, or join manually if the original Wi-Fi is unavailable.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Toggle("Auto-join selected trusted phone",isOn:$m.autoJoin).disabled(!m.primaryClient).font(.caption)
+                    Toggle("Return to previous Wi-Fi after transfers",isOn:$m.autoReturn).disabled(!m.primaryClient).font(.caption)
+                    if m.autoReturn { Text("Returns after 60 seconds with no pending files.").font(.caption2).foregroundStyle(.secondary) }
+                    Button("Allow Wi-Fi discovery") { m.requestWiFiAccess() }.font(.caption)
+                    directSlot
+                    diagnosticsSlot
+                    Text("Devices").font(.headline)
+                    Button(m.manualPause ? "Resume connection" : "Pause connection") { m.manualPause.toggle() }.disabled(!m.ready || !m.primaryClient)
+                    devicesSlot
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,6)
+                }.frame(width:300, alignment:.topLeading)
+                Divider()
+                ScrollView {
+                    LazyVStack(alignment:.leading,spacing:12) {
+                        Text("Send shelf").font(.headline)
+                    sendSlot
+                        Divider(); Toggle("Automatically receive phone clipboard",isOn:$m.autoCopy).disabled(!m.primaryClient)
+                        Toggle("Automatically send copied Mac text to trusted phone",isOn:$m.autoSend).disabled(!m.primaryClient)
+                        Text("Text only · trusted devices · works with the window closed. Android automatic sending requires DropShelf Keyboard; manual sharing works with other keyboards. Turn off sync before copying private content.").font(.caption).foregroundStyle(.secondary)
+                        Button("Send clipboard to phone") { m.sendClipboardNow() }.disabled(m.trustedTarget()==nil)
+                        HStack { Text("Receiving shelves").font(.headline); Spacer(); Button("Clear history") { clearingLogs = false; confirmCleanup = true }.disabled(!m.ready || m.historyBusy || m.received.isEmpty); Button("Received folder") { m.openReceived() }.disabled(!m.ready) }
+                    historySlot
                     }.padding(.trailing,4)
                 }
             }
-            Divider(); HStack { Text(m.message).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading); if !m.ready { Button("Retry core") { m.retryCore() } }; Button(m.checkingUpdate ? "Checking…" : "Check for Updates") { m.checkForUpdates() }.disabled(m.checkingUpdate); Menu("Logs") {
+            }
+            Divider(); HStack { Text(m.message).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading); if !m.ready { Button("Retry core") { m.retryCore() } }; Button(showModule ? "Classic UI" : "Module UI") { showModule.toggle() }; Button(m.checkingUpdate ? "Checking…" : "Check for Updates") { m.checkForUpdates() }.disabled(m.checkingUpdate); Menu("Logs") {
                 Button("Reveal diagnostic log") { m.openLogs() }
                 Button("Clear diagnostic logs…") { clearingLogs = true; confirmCleanup = true }.disabled(!m.ready || m.historyBusy)
             }.fixedSize() }.frame(height:32)

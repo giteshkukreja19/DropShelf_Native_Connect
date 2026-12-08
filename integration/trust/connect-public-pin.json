@@ -1,0 +1,6 @@
+{
+  "algorithm": "Ed25519",
+  "rawPublicKeyBase64": "epJL3PdfArzRVZSo13Qzx2X5gkTBVTlAqevfIlv2j3w=",
+  "rawPublicKeySHA256": "79d30f75c975d8d7e367cc1d03edf105db3476ebe977eb446efe633998a57cf6",
+  "spkiDERSHA256": "92526008bd3aea9621532859a8f206e378a2f0ebcd97db12f77ab74cb2996343"
+}

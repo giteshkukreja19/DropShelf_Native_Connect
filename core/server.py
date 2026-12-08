@@ -2,6 +2,8 @@
 """Isolated, portable beta transport. All peer requests use pinned TLS."""
 import sys, stat, argparse, fcntl, hashlib, hmac, http.server, ipaddress, json, os, re, secrets, shutil, socket, ssl, subprocess, threading, time, uuid
 from pathlib import Path
+from collections import OrderedDict
+from itertools import chain
 from urllib.parse import urlsplit, parse_qs
 
 CHUNK = 8 * 1024 * 1024
@@ -15,7 +17,8 @@ MAX_FILE = 100 * 1024**3
 ID = re.compile(r'^[a-f0-9]{32}$')
 HASH = re.compile(r'^[a-f0-9]{64}$')
 
-ENGINE_VERSION = '0.42.0'
+ENGINE_VERSION = '0.43.0'
+PAYLOAD_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 UI_SCHEMA = 1
 # Declarative presentation only: no URLs, executable code, paths or raw HTTP routes.
 # Native slots are the existing, host-owned complex controls.
@@ -36,9 +39,9 @@ UI_MANIFEST = {
         {'id':'send','title':'Send to Android','controls':[
             {'id':'sendPanel','kind':'slot','slot':'sendShelf','label':'Send shelf'}]},
         {'id':'clipboard','title':'Clipboard','controls':[
-            {'id':'autoCopy','kind':'toggle','label':'Automatically receive phone clipboard','binding':'autoCopy'},
-            {'id':'autoSend','kind':'toggle','label':'Automatically send copied Mac text','binding':'autoSend'},
-            {'id':'clipboardHelp','kind':'text','label':'Trusted devices only. Turn off sync before copying private information.'},
+            {'id':'autoCopy','kind':'toggle','label':'Phone → Mac: automatically receive copied text','binding':'autoCopy'},
+            {'id':'autoSend','kind':'toggle','label':'Mac → Phone: automatically send copied text','binding':'autoSend'},
+            {'id':'clipboardHelp','kind':'text','label':'Text only, trusted devices and local Wi-Fi. On Android, automatic sending requires the selected DropShelf Keyboard; manual clipboard sharing is available with other keyboards. Turn off sync before copying private information.'},
             {'id':'sendClipboard','kind':'button','label':'Send clipboard to phone','action':'host.sendClipboard'}]},
         {'id':'history','title':'Receiving shelves','controls':[
             {'id':'historyPanel','kind':'slot','slot':'receivedHistory','label':'Received files'},
@@ -51,12 +54,16 @@ UI_MANIFEST = {
             {'id':'openLogs','kind':'button','label':'Open logs','action':'host.openLogs'},
             {'id':'clearLogs','kind':'button','label':'Clear diagnostic logs','action':'engine.clearLogs','confirmation':True}]}
     ],
+    'pages':[{'id':'pageDevices','title':'Devices','sectionIDs':['pairing','network','devices']},
+             {'id':'pageSharing','title':'Sharing','sectionIDs':['send','clipboard']},
+             {'id':'pageHistory','title':'History','sectionIDs':['history']},
+             {'id':'pageLogs','title':'Logs','sectionIDs':['diagnostics']}],
     'shelfActions':[{'id':'sendAndroid','label':'Send to Android','action':'host.sendShelfSelection'}]
 }
 
 def component_info():
-    return {'engineVersion':ENGINE_VERSION,'uiSchema':UI_SCHEMA,'adminAPI':1,
-            'peerProtocol':1,'stateFormat':1,'androidBaseline':'0.42.0'}
+    return {'engineVersion':ENGINE_VERSION,'payloadSHA256':PAYLOAD_SHA256,'uiSchema':UI_SCHEMA,'adminAPI':1,
+            'peerProtocol':1,'stateFormat':1,'androidBaseline':'0.42.0','maintenanceAPI':2,'activationHoldAPI':1,'receiveStorageAPI':1,'clipboardAPI':2,'transferCancelAPI':1,'deviceStateAPI':1}
 
 LOG_LOCK = threading.Lock()
 
@@ -114,6 +121,120 @@ def addresses():
 class Fault(Exception):
     def __init__(self, code, msg): self.code, self.msg = code, msg
 
+class MaintenanceGate:
+    """Bounded, fail-open-on-expiry maintenance reservation, not an activation API.
+
+    Count every ordinary request from admission through its last response byte.
+    A reservation is never issued while a request or outstanding work exists.
+    The reservation cannot be used to terminate or replace the process.
+    Separately, a candidate launched with --activation-hold blocks peer work
+    indefinitely until its coordinator explicitly commits.
+    """
+    TTL = 20.0
+    def __init__(self, core, clock=time.monotonic):
+        self.core=core; self.clock=clock; self.lock=threading.Lock()
+        self.active=0; self.reservation=None; self.deadline=0.0; self.roster=None; self.acknowledged=set(); self.activation_token=None
+    def expire(self):
+        if self.reservation and self.clock()>=self.deadline:
+            self.reservation=None; self.deadline=0.0; self.roster=None; self.acknowledged.clear()
+    def hold_startup(self, token):
+        # Called before any listener starts. No peer traffic admitted until explicit commit.
+        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_-]{43,128}',token):
+            raise ValueError('Invalid activation secret')
+        with self.lock: self.activation_token=token
+    def startup_held(self):
+        with self.lock: return self.activation_token is not None
+    def commit_startup(self, obj):
+        with self.lock:
+            token=obj.get('activationToken')
+            if set(obj)!={'activationToken','payloadSHA256'} or not isinstance(token,str) or obj.get('payloadSHA256')!=PAYLOAD_SHA256 or self.activation_token is None or not hmac.compare_digest(token,self.activation_token):
+                raise Fault(409,'Activation proof rejected')
+            self.activation_token=None
+            return {'ok':True,'payloadSHA256':PAYLOAD_SHA256}
+    def enter(self):
+        with self.lock:
+            self.expire()
+            if self.activation_token is not None or self.reservation: raise Fault(503,'Engine maintenance in progress; retry shortly')
+            self.active+=1
+    def leave(self):
+        with self.lock:
+            self.active-=1
+    def snapshot(self):
+        with self.lock:
+            self.expire()
+            return {'reserved':bool(self.reservation),'inFlight':self.active,
+                    'expiresIn':max(0,int(self.deadline-self.clock())) if self.reservation else 0,
+                    'activationAllowed':False,'startupHeld':self.activation_token is not None}
+    def begin(self):
+        with self.lock:
+            self.expire()
+            if self.activation_token is not None or self.reservation or self.active: raise Fault(409,'Engine has active requests or reservation')
+            c=self.core
+            with c.lock:
+                if c.switch_busy() or c.upload_inflight: raise Fault(409,'Finish pending transfers first')
+                now=time.time()
+                if (any(v[1]>now for v in c.invites.values()) or
+                    any(v['expires']>now for v in c.pairings.values()) or
+                    any(v['expires']>now for v in c.sessions.values())):
+                    raise Fault(409,'Finish pairing or temporary sessions first')
+                c.clipboard_prune()
+                if any(c.clipboard.values()): raise Fault(409,'Clipboard delivery pending')
+                if c.current_join() or c.current_return(): raise Fault(409,'Direct network transition pending')
+                self.reservation=secrets.token_urlsafe(32); self.deadline=self.clock()+self.TTL
+                self.roster=None; self.acknowledged.clear()
+                return {'reservation':self.reservation,'expiresIn':int(self.TTL),'activationAllowed':False}
+    def cancel(self, obj):
+        with self.lock:
+            self.expire()
+            token=obj.get('reservation')
+            if not isinstance(token,str) or not self.reservation or not hmac.compare_digest(token,self.reservation):
+                raise Fault(409,'Maintenance reservation expired or not owned')
+            self.reservation=None; self.deadline=0.0; self.roster=None; self.acknowledged.clear()
+            return {'ok':True}
+    def readiness(self, obj, operation):
+        # Advisory only. All clients share the localhost admin credential; this
+        # is coordination between trusted clients, not per-client authentication.
+        fields={'reservation','client','pid'} if operation=='ack' else {'reservation'}
+        if set(obj)!=fields: raise Fault(400,'Invalid readiness request')
+        with self.lock:
+            self.expire()
+            token=obj.get('reservation')
+            if not isinstance(token,str) or not self.reservation or not hmac.compare_digest(token,self.reservation):
+                raise Fault(409,'Maintenance reservation expired or not owned')
+            registry=getattr(self.core,'client_registry',None)
+            if registry is None: raise Fault(503,'Shared client registry unavailable')
+            roster=registry.roster()
+            if operation=='prepare':
+                if self.roster is not None: raise Fault(409,'Already prepared; cancel before retry')
+                self.roster=roster; self.acknowledged.clear()
+            elif self.roster is None or self.roster!=roster:
+                raise Fault(409,'Client roster changed or not prepared; cancel and retry')
+            if operation=='ack':
+                client=obj['client']; pid=obj['pid']
+                if not isinstance(client,str) or type(pid) is not int or roster['clients'].get(client)!=pid:
+                    raise Fault(409,'Client not in prepared roster')
+                self.acknowledged.add(client)
+            return {'clients': [{'client': k, 'pid': v} for k,v in sorted(roster['clients'].items())],
+                    'acknowledged': sorted(self.acknowledged),
+                    'allClientsReady': not roster['unregisteredParent'] and set(roster['clients'])==self.acknowledged,
+                    'unregisteredParent':roster['unregisteredParent'],
+                    'expiresIn':max(0,int(self.deadline-self.clock())), 'activationAllowed':False}
+
+class PairAttemptBudget:
+    """Fixed-window failure budget; caller holds Core.lock. Never retains credentials."""
+    def __init__(self, clock=time.monotonic, limit=12, window=60, capacity=256):
+        self.clock=clock; self.limit=limit; self.window=window; self.capacity=capacity
+        self.entries=OrderedDict()
+    def check(self, key):
+        now=self.clock(); entry=self.entries.get(key)
+        if entry and now>=entry[0]: self.entries.pop(key); entry=None
+        if entry and entry[1]>=self.limit: raise Fault(429,'Too many pairing attempts; wait one minute')
+    def failed(self, key):
+        now=self.clock(); expiry,count=self.entries.pop(key,(now+self.window,0))
+        if now>=expiry: expiry,count=now+self.window,0
+        self.entries[key]=(expiry,count+1)
+        while len(self.entries)>self.capacity: self.entries.popitem(last=False)
+
 class Core:
     def __init__(self, root):
         self.root = Path(root); self.root.mkdir(mode=0o700, parents=True, exist_ok=True); os.chmod(self.root,0o700)
@@ -134,6 +255,8 @@ class Core:
         self.clipboard = {"to_phone": {}, "to_mac": {}}
         self.upload_activity = {}; self.upload_inflight = {}
         self.mac_paused = False; self.window_open = True; self.phone_paused = {}
+        self.maintenance = MaintenanceGate(self)
+        self.pair_attempts = PairAttemptBudget()
     def save(self):
         # Invalidate before writing: even a failed disk write cannot leave stale caches.
         self.history_revision = uuid.uuid4().hex
@@ -160,10 +283,13 @@ class Core:
                 for k in self._offers_cache.get(owner,[]) for v in (self.state['offers'][k],)]
     def auth(self, bearer):
         if not bearer.startswith('Bearer '): raise Fault(401,'Pair first')
-        hashed = hashlib.sha256(bearer[7:].encode()).hexdigest()
+        token=bearer[7:]
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}',token): raise Fault(401,'Pairing expired or revoked')
+        hashed = hashlib.sha256(token.encode('ascii')).hexdigest()
+        now=time.time()
         with self.presence_lock:
-            for key,d in list(self.state['devices'].items()) + list(self.sessions.items()):
-                if hmac.compare_digest(d['hash'],hashed) and (d.get('expires',time.time()+1)>time.time()):
+            for key,d in chain(self.state['devices'].items(), self.sessions.items()):
+                if hmac.compare_digest(d['hash'],hashed) and d.get('expires',now+1)>now:
                     self.seen[key]=time.monotonic(); return key
         raise Fault(401,'Pairing expired or revoked')
     def revoke(self, key):
@@ -176,8 +302,9 @@ class Core:
                 if v['owner']==key and not v['done'] and not v.get('cancelled'):
                     v['cancelled']=True; changed.append((v,'cancelled'))
             for v in self.state['uploads'].values():
-                if v['owner']==key and not v.get('done') and not v.get('pending_hidden'):
-                    v['pending_hidden']=True; changed.append((v,'pending_hidden'))
+                if v['owner']==key and not v.get('done'):
+                    for field in ('pending_hidden','cancelled'):
+                        if not v.get(field): v[field]=True; changed.append((v,field))
             try: self.save()
             except OSError:
                 if device is not None: self.state['devices'][key]=device
@@ -256,7 +383,7 @@ class Core:
         data=text.encode('utf-8')
         if not data or len(data)>256*1024: raise Fault(413,'Text must be 1–256 KiB')
         m={'id':uid,'batch':uid,'name':'DropShelf-Text.txt','sha':hashlib.sha256(data).hexdigest(),'size':len(data)}
-        st=self.start_upload(owner,m)
+        st=self.start_upload(owner,m,kind="text")
         if st['done']: return st
         if st['offset']==0: self.append(owner,uid,0,data)
         self.state['uploads'][uid]['kind']='text'
@@ -295,13 +422,14 @@ class Core:
         self.clipboard_prune()
         value=self.clipboard[direction].pop(owner,None)
         return {'text':value['text'],'id':value['id']} if value else {}
-    def clipboard_read(self, owner, obj):
+    def clipboard_read(self, owner, obj, direction='to_mac'):
         if not self.state['devices'].get(owner,{}).get('permanent'): raise Fault(403,'Trusted device required')
         if self.mac_paused or self.phone_paused.get(owner,False): return {}
         self.clipboard_prune()
-        value=self.clipboard['to_mac'].get(owner)
+        value=self.clipboard[direction].get(owner)
         if obj.get('ack') is not None:
-            if value and value['id']==obj['ack']: self.clipboard['to_mac'].pop(owner,None)
+            if not isinstance(obj['ack'],str) or not ID.fullmatch(obj['ack']): raise Fault(400,'Invalid clipboard acknowledgement')
+            if value and value['id']==obj['ack']: self.clipboard[direction].pop(owner,None)
             return {'ok':True}
         return {'text':value['text'],'id':value['id']} if value else {}
     def direct_offer(self, owner, obj):
@@ -362,12 +490,39 @@ class Core:
             self._addresses=addresses(); self._addresses_at=mono
         with self.presence_lock:
             for k,v in list(self.state['devices'].items())+list(self.sessions.items()):
-                if v.get('expires',now+1)>now: devices.append({'id':k,'name':v['name'],'permanent':v['permanent'],'online':k in self.seen and mono-self.seen[k] < (45.0 if k in self.heartbeat_peers and (self.mac_paused or self.phone_paused.get(k,False)) else ONLINE_LEASE if k in self.heartbeat_peers else LEGACY_LEASE), 'route':self.routes.get(k,''), 'paused':self.phone_paused.get(k,False)})
+                if v.get('expires',now+1)>now:
+                    phone_paused=self.phone_paused.get(k,False)
+                    online=k in self.seen and mono-self.seen[k] < (45.0 if k in self.heartbeat_peers and (self.mac_paused or phone_paused) else ONLINE_LEASE if k in self.heartbeat_peers else LEGACY_LEASE)
+                    devices.append({'id':k,'name':v['name'],'permanent':v['permanent'],'online':online,'route':self.routes.get(k,'') if online else '', 'paused':phone_paused, 'connectionState':'offline' if not online else 'paused' if self.mac_paused or phone_paused else 'connected'})
         snapshot = {'pairings':[{'request':k,'name':v['name'],'pin':v['pin']} for k,v in self.pairings.items() if not v['approved'] and v['expires']>now], 'devices':devices,'historyRevision':self.history_revision, 'pending':[self.pending_view(k,self.state['uploads'][k],now) for k in self.pending_ids()], 'addresses':self._addresses,'service':self.service, 'macPaused':self.mac_paused, 'directJoin':({k:j[k] for k in ('id','device','ssid','mode')} if (j:=self.current_join()) else None)}
         snapshot['directReturn'] = {k:x[k] for k in ('id','device','ack')} if (x:=self.current_return()) else None
         if history_revision != self.history_revision:
             snapshot['received'],snapshot['offers'] = self.history_snapshot()
+            snapshot['cancelledTransfers']=[{'id':k,'batch':v['batch'],'owner':v['owner'],'direction':direction} for direction,records in (('incoming',self.state['uploads']),('outgoing',self.state['offers'])) for k,v in records.items() if v.get('cancelled') and not v.get('done')]
         return snapshot
+    def cancel_batch(self,owner,obj):
+        # Explicit cancellation differs from pause, network loss and hiding history.
+        # A cancelled batch cannot be revived by an in-flight chunk or retry.
+        batch=obj.get('batch'); direction=obj.get('direction')
+        if not isinstance(batch,str) or not ID.fullmatch(batch) or direction not in ('incoming','outgoing'):
+            raise Fault(400,'Invalid cancellation')
+        records=self.state['uploads'] if direction=='incoming' else self.state['offers']
+        items=[v for v in records.values() if v['owner']==owner and v['batch']==batch]
+        if not items: raise Fault(404,'Batch not found')
+        # A destination may already have been committed immediately before a crash.
+        # Let the verified-receipt recovery path resolve that ambiguity first.
+        if direction=='incoming' and any(not v.get('done') and not v.get('cancelled') and v.get('destination') and Path(v['destination']).exists() for v in items):
+            raise Fault(409,'Finish receipt recovery before cancellation')
+        changes=[(v,dict(v)) for v in items if not v.get('done') and not v.get('cancelled')]
+        for v,_ in changes:
+            v['cancelled']=True
+            if direction=='incoming': v['pending_hidden']=True
+        try:
+            if changes:self.save()
+        except OSError:
+            for v,old in changes:v.clear();v.update(old)
+            raise Fault(500,'Could not persist cancellation')
+        return {'cancelled':sum(bool(v.get('cancelled')) and not v.get('done') for v in items),'completed':sum(bool(v.get('done')) for v in items)}
     def pending_view(self, uid, v, now=None):
         now=time.time() if now is None else now
         try:
@@ -422,15 +577,79 @@ class Core:
             for v in changed: v.pop('history_hidden',None)
             raise Fault(500,'Could not save history changes')
         return {'removed':len(changed)}
-    def start_upload(self, owner, obj):
+    def storage_status(self):
+        selected=self.state.get('receive_storage')
+        available=True
+        if selected:
+            try:
+                fd=self.open_storage(selected); os.close(fd)
+            except (OSError, Fault): available=False
+        return {'folder':selected['path'] if selected else str(self.files),
+                'defaultFolder':str(self.files),'custom':bool(selected),'available':available}
+    def open_storage(self, config):
+        path=Path(config['path'])
+        try:
+            if path.resolve(strict=True)!=path: raise OSError('Folder path changed')
+            fd=os.open(path,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            st=os.fstat(fd)
+            if (st.st_dev,st.st_ino)!=(config['device'],config['inode']) or st.st_uid!=os.getuid() or st.st_dev!=self.partial.stat().st_dev:
+                os.close(fd); raise OSError('Folder identity changed')
+            return fd
+        except OSError: raise Fault(409,'Receiving folder unavailable or changed; restore it before retrying')
+    def set_storage(self,obj):
+        if set(obj)!={'folder'}: raise Fault(400,'Expected folder or null')
+        if any(not v.get('done') for v in self.state['uploads'].values()):
+            raise Fault(409,'Finish pending incoming transfers before changing folders')
+        folder=obj['folder']; config=None
+        if folder is not None:
+            if not isinstance(folder,str) or not folder.startswith('/') or len(folder)>4096 or '\x00' in folder:
+                raise Fault(400,'Choose an existing absolute folder')
+            try:
+                path=Path(folder).resolve(strict=True); root=self.root.resolve()
+                if path==root or root in path.parents or path in root.parents:
+                    raise Fault(400,'Choose a separate receiving folder outside engine state')
+                st=path.stat()
+                if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_dev!=self.partial.stat().st_dev or not os.access(path,os.W_OK|os.X_OK):
+                    raise Fault(400,'Choose a writable user-owned folder on the same volume')
+                config={'path':str(path),'device':st.st_dev,'inode':st.st_ino}
+                fd=self.open_storage(config); os.close(fd)
+            except OSError: raise Fault(400,'Receiving folder does not exist or is inaccessible')
+        previous=self.state.get('receive_storage')
+        if config: self.state['receive_storage']=config
+        else: self.state.pop('receive_storage',None)
+        try: self.save()
+        except OSError:
+            if previous: self.state['receive_storage']=previous
+            else: self.state.pop('receive_storage',None)
+            raise Fault(500,'Could not save receiving folder')
+        return self.storage_status()
+    def custom_recovery(self,v,final):
+        fd=self.open_storage(v['storage_identity'])
+        try:
+            if final.parent!=Path(v['storage_identity']['path']): raise Fault(409,'Invalid recorded destination')
+            try: item=os.open(final.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+            except FileNotFoundError: return False
+            except OSError: raise Fault(409,'Recorded destination is not accessible')
+            with os.fdopen(item,'rb') as f:
+                st=os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode): raise Fault(409,'Recorded destination is not a regular file')
+                if st.st_size!=v['size']: return False
+                h=hashlib.sha256()
+                for block in iter(lambda:f.read(1024*1024),b''): h.update(block)
+                return h.hexdigest()==v['sha']
+        finally: os.close(fd)
+    def start_upload(self, owner, obj, kind="file"):
         uid=str(obj.get('id','')); batch=str(obj.get('batch','')); sha=str(obj.get('sha','')); name=clean_name(obj.get('name','File')); size=obj.get('size')
         if not ID.fullmatch(uid) or not ID.fullmatch(batch) or not HASH.fullmatch(sha) or type(size) is not int or not 0<=size<=MAX_FILE: raise Fault(400,'Invalid file manifest')
         old=self.state['uploads'].get(uid)
+        if not old and any(v['owner']==owner and v['batch']==batch and v.get('cancelled') for v in self.state['uploads'].values()): raise Fault(410,'Transfer cancelled')
         if old:
             if any(old[k]!=v for k,v in {'owner':owner,'batch':batch,'sha':sha,'name':name,'size':size}.items()): raise Fault(409,'Transfer ID conflict')
             self.begin_upload_request(owner,uid)
             try: return self.upload_status(owner,uid)
             finally: self.end_upload_request(uid)
+        if kind=='file' and (config:=self.state.get('receive_storage')):
+            fd=self.open_storage(config); os.close(fd)
         if shutil.disk_usage(self.root).free < size+16*1024**2: raise Fault(507,'Not enough disk space')
         if len(self.state['uploads'])>=10000: raise Fault(507,'Beta transfer history limit')
         self.state['uploads'][uid]={'owner':owner,'batch':batch,'sha':sha,'name':name,'size':size,'done':False,'created':time.time()}; self.save()
@@ -438,10 +657,11 @@ class Core:
     def own(self, owner, uid):
         v=self.state['uploads'].get(uid)
         if not v or v['owner']!=owner: raise Fault(404,'Transfer not found')
+        if v.get('cancelled') and not v.get('done'): raise Fault(410,'Transfer cancelled')
         return v
     def upload_status(self,owner,uid):
         v=self.own(owner,uid); p=self.partial/(uid+'.part'); final=Path(v['destination']) if 'destination' in v else self.received/uid/v['name']
-        if not v['done'] and final.is_file() and final.stat().st_size==v['size'] and digest(final)==v['sha']:
+        if not v['done'] and (self.custom_recovery(v,final) if 'storage_identity' in v else final.is_file() and final.stat().st_size==v['size'] and digest(final)==v['sha']):
             v.pop('pending_hidden',None); v.update(done=True,path=str(final)); self.save(); p.unlink(missing_ok=True)
         return {'offset':v['size'] if v['done'] else (p.stat().st_size if p.exists() else 0),'done':v['done']}
     def append(self,owner,uid,offset,data):
@@ -464,15 +684,27 @@ class Core:
         if 'destination' not in v:
             if v.get('kind')=='text': dest=self.received/uid/v['name']
             else:
-                dest=self.files/v['name']
+                config=self.state.get('receive_storage')
+                folder=Path(config['path']) if config else self.files
+                if config:
+                    fd=self.open_storage(config); os.close(fd)
+                dest=folder/v['name']
                 if dest.exists() or dest.is_symlink() or any(x.get('destination')==str(dest) for x in self.state['uploads'].values()):
-                    # Preserve all copies; unique suffix avoids clobbering existing files.
-                    dest=self.files/(Path(v['name']).stem+'-'+uid+Path(v['name']).suffix)
+                    dest=folder/(Path(v['name']).stem+'-'+uid+Path(v['name']).suffix)
                     if dest.exists() or dest.is_symlink(): raise Fault(409,'Destination already exists')
+                if config: v['storage_identity']=dict(config)
             v['destination']=str(dest); self.save()
-        dest=Path(v['destination']); dest.parent.mkdir(mode=0o700,exist_ok=True)
-        # Atomic no-overwrite link; same private volume. Recovery handles a crash before state commit.
-        os.link(p,dest); p.unlink()
+        dest=Path(v['destination'])
+        # Atomic no-overwrite link. Custom folders are pinned to their directory identity.
+        if 'storage_identity' in v:
+            fd=self.open_storage(v['storage_identity'])
+            try:
+                if dest.parent!=Path(v['storage_identity']['path']): raise Fault(409,'Invalid recorded destination')
+                os.link(p,dest.name,dst_dir_fd=fd,follow_symlinks=False)
+            finally: os.close(fd)
+        else:
+            dest.parent.mkdir(mode=0o700,exist_ok=True); os.link(p,dest)
+        p.unlink()
         v.pop('pending_hidden',None); v.update(done=True,path=str(dest)); self.save(); log('upload.verified'); return {'offset':v['size'],'done':True}
     def finalize_upload(self,bearer,uid):
         # The hash may take seconds for a large file. Keep admin status and other uploads responsive.
@@ -524,6 +756,7 @@ class Core:
     def offer(self,owner,uid):
         v=self.state['offers'].get(uid)
         if not v or v['owner']!=owner: raise Fault(404,'Offer not found')
+        if v.get('cancelled') and not v.get('done'): raise Fault(410,'Transfer cancelled')
         return v
 
 class Server(http.server.ThreadingHTTPServer):
@@ -536,9 +769,13 @@ class Server(http.server.ThreadingHTTPServer):
         except BaseException: self.slots.release(); raise
     def process_request_thread(self,request,address):
         try:
-            request.settimeout(30)
             request.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-            if self.tls: request=self.tls.wrap_socket(request,server_side=True)
+            if self.tls:
+                # Bound the time a stalled TLS handshake can occupy a server slot.
+                request.settimeout(5)
+                request=self.tls.wrap_socket(request,server_side=True,do_handshake_on_connect=False)
+                request.do_handshake()
+            request.settimeout(30)
             super().process_request_thread(request,address)
         except (OSError,ssl.SSLError): self.shutdown_request(request)
         finally: self.slots.release()
@@ -578,9 +815,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self): self.run('POST')
     def do_PUT(self): self.run('PUT')
     def run(self,method):
-        self.authenticated_owner=None
+        self.authenticated_owner=None; admitted=False
+        gate=self.server.core.maintenance
         try:
-            self.framing(method); self.dispatch(method)
+            self.framing(method)
+            path=urlsplit(self.path).path
+            # A held candidate exposes only read-only health/manifest and the explicit commit.
+            # Even leases are blocked until the coordinator commits the verified selection.
+            if gate.startup_held() and not (self.server.admin is not None and (method,path) in {
+                ('GET','/component/info'),('GET','/ui/manifest'),('GET','/status'),('GET','/maintenance/status'),('POST','/activation/commit')}):
+                raise Fault(503,'Engine activation pending')
+            # Only authenticated local control-plane reads/leases bypass admission.
+            # A peer never gets an exemption, even if it uses the same path.
+            exempt=self.server.admin is not None and (method,path) in {
+                ('GET','/component/info'),('GET','/ui/manifest'),('GET','/status'),
+                ('POST','/client/lease'),('GET','/maintenance/status'),
+                ('POST','/maintenance/begin'),('POST','/maintenance/cancel'),
+                ('POST','/maintenance/prepare'),('POST','/maintenance/ack'),('POST','/maintenance/readiness'),('POST','/activation/commit')}
+            if not exempt: gate.enter(); admitted=True
+            self.dispatch(method)
             owner=getattr(self,'authenticated_owner',None)
             if owner:
                 with self.server.core.presence_lock:
@@ -588,15 +841,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if owner in c.state['devices'] or owner in c.sessions:
                         c.seen[owner]=time.monotonic()
         except Fault as e:
-            self.close_connection=True; log('request.rejected status='+str(e.code)); self.response({'error':e.msg},e.code)
+            self.close_connection=True
+            # Repeated blocked pairing attempts must not amplify disk writes.
+            if e.code!=429: log('request.rejected status='+str(e.code))
+            self.response({'error':e.msg},e.code)
         except (BrokenPipeError,ConnectionResetError,TimeoutError): self.close_connection=True
         except (OSError,ValueError,TypeError,KeyError):
             self.close_connection=True; self.response({'error':'Request failed; check file, network or storage'},400)
+        finally:
+            if admitted: gate.leave()
     def dispatch(self,method):
         c=self.server.core; u=urlsplit(self.path); p=u.path; q=parse_qs(u.query); bearer=self.headers.get('Authorization','')
         if self.server.admin is not None:
             if not hmac.compare_digest(bearer,'Bearer '+self.server.admin): raise Fault(401,'Unauthorized')
             if p=='/component/info' and method=='GET': return self.response(component_info())
+            if p=='/activation/commit' and method=='POST': return self.response(c.maintenance.commit_startup(self.obj()))
+            if p=='/maintenance/status' and method=='GET': return self.response(c.maintenance.snapshot())
+            if p=='/maintenance/begin' and method=='POST':
+                if self.obj()!={}: raise Fault(400,'Expected empty maintenance request')
+                return self.response(c.maintenance.begin())
+            if p=='/maintenance/cancel' and method=='POST':
+                obj=self.obj()
+                if set(obj)!={'reservation'}: raise Fault(400,'Invalid maintenance cancellation')
+                return self.response(c.maintenance.cancel(obj))
+            if method=='POST' and p in ('/maintenance/prepare','/maintenance/ack','/maintenance/readiness'):
+                return self.response(c.maintenance.readiness(self.obj(),p.rsplit('/',1)[1]))
             if p=='/client/lease' and method=='POST':
                 obj=self.obj(); client=obj.get('client'); pid=obj.get('pid')
                 if not isinstance(client,str) or not ID.fullmatch(client) or type(pid) is not int or pid<2: raise Fault(400,'Invalid client lease')
@@ -617,12 +886,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if obj['action']=='engine.clearHistory': return self.response(c.hide_history({'mode':'all'}))
                     if obj['action']=='engine.clearLogs': return self.response(clear_log(c.root/'core.log'))
                 raise Fault(404,'Unsupported UI action')
+            if p=='/receive-storage' and method=='GET':
+                with c.lock: return self.response(c.storage_status())
             if p=='/queue' and method=='POST': return self.response(c.queue(self.obj()))
             if p=='/status' and method=='GET':
                 with c.lock: snapshot=c.status(q.get('history',[None])[0])
                 return self.response(snapshot)
             obj=self.obj() if method=='POST' else {}
             with c.lock:
+                if p=='/receive-storage' and method=='POST': return self.response(c.set_storage(obj))
                 if p=='/connection-policy' and method=='POST':
                     if type(obj.get('paused')) is not bool or type(obj.get('windowOpen')) is not bool: raise Fault(400,'Invalid connection policy')
                     self.server.core.mac_paused=obj['paused']; self.server.core.window_open=obj['windowOpen']
@@ -631,6 +903,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.response({'ok':True})
                 if p=='/history-hide' and method=='POST': return self.response(c.hide_history(obj))
                 if p=='/pending-dismiss' and method=='POST': return self.response(c.dismiss_pending(obj))
+                if p=='/transfer-cancel' and method=='POST':
+                    owner=obj.get('device')
+                    if not isinstance(owner,str) or not ID.fullmatch(owner): raise Fault(400,'Invalid device')
+                    return self.response(c.cancel_batch(owner,obj))
                 if p=='/logs-clear' and method=='POST': return self.response(clear_log(c.root/'core.log'))
                 if p=='/clipboard-send' and method=='POST': return self.response(c.clipboard_put(str(obj.get('device','')),obj,'to_phone'))
                 if p=='/clipboard-read' and method=='POST': return self.response(c.clipboard_read(str(obj.get('device','')),obj))
@@ -643,19 +919,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if p=='/revoke' and method=='POST':
                     return self.response(c.revoke(obj.get('device')))
             raise Fault(404,'Not found')
-        if p=='/v1/pair' and method=='POST':
+        if p in ('/v1/pair','/v1/claim') and method=='POST':
+            # Failed guesses are limited separately from authenticated transfer traffic.
+            key=(self.client_address[0],p)
+            with c.lock: c.pair_attempts.check(key)
             obj=self.obj()
-            with c.lock: return self.response(c.pair(obj))
-        if p=='/v1/claim' and method=='POST':
-            obj=self.obj()
-            with c.lock: return self.response(c.claim(obj))
+            with c.lock:
+                c.pair_attempts.check(key)
+                try: result=c.pair(obj) if p=='/v1/pair' else c.claim(obj)
+                except Fault as e:
+                    if e.code==403: c.pair_attempts.failed(key)
+                    raise
+            return self.response(result)
         owner=c.auth(bearer); self.authenticated_owner=owner
         if p=='/v1/unpair' and method=='POST':
             self.obj()
             with c.lock: return self.response(c.revoke(c.auth(bearer)))
+        if p=='/v1/transfer-cancel' and method=='POST':
+            obj=self.obj()
+            with c.lock: return self.response(c.cancel_batch(c.auth(bearer),obj))
         route=self.headers.get('X-DS-Route','')
         if route in ('Direct Wi-Fi','Local Wi-Fi','Local Ethernet','Private VPN'):
             with c.presence_lock: c.routes[owner]=route
+        if p=='/v1/clipboard-read' and method=='POST':
+            if route not in ('Local Wi-Fi','Local Ethernet','Direct Wi-Fi'): raise Fault(403,'Local network required')
+            obj=self.obj()
+            if set(obj) not in (set(),{'ack'}) or ('ack' in obj and (not isinstance(obj['ack'],str) or not ID.fullmatch(obj['ack']))): raise Fault(400,'Invalid clipboard request')
+            with c.lock: return self.response(c.clipboard_read(c.auth(bearer),obj,'to_phone'))
         if p=='/v1/clipboard' and method in ('GET','POST'):
             if route not in ('Local Wi-Fi','Local Ethernet','Direct Wi-Fi'): raise Fault(403,'Local network required')
             obj=self.obj() if method=='POST' else {}
@@ -685,7 +975,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         owner=c.auth(bearer); c.phone_paused[owner]=paused
                         if paused:
                             for mailbox in c.clipboard.values(): mailbox.pop(owner,None)
-            return self.response({'ok':True,'tls':self.connection.version(),'localAddress':self.connection.getsockname()[0],'macPaused':c.mac_paused,'windowOpen':c.window_open,'directReturn':c.return_for(owner,route) if q.get('heartbeat')==['1'] else None})
+            return self.response({'ok':True,'tls':self.connection.version(),'localAddress':self.connection.getsockname()[0],'macPaused':c.mac_paused,'windowOpen':c.window_open,'clipboardAPI':2,'transferCancelAPI':1,'directReturn':c.return_for(owner,route) if q.get('heartbeat')==['1'] else None})
         if p=='/v1/probe' and method=='GET':
             length=int(q.get('length',[str(CHUNK)])[0]);
             if not 1<=length<=CHUNK: raise Fault(400,'Invalid probe length')
@@ -729,7 +1019,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if stat.st_size!=v['size'] or stat.st_mtime_ns!=v['mtime']: raise Fault(409,'Original source changed')
                 if offset<0 or offset>v['size'] or length<1: raise Fault(400,'Invalid range')
                 with file.open('rb') as f: f.seek(offset); data=f.read(min(length,v['size']-offset))
-                c.auth(bearer)
+                with c.lock: c.offer(c.auth(bearer),uid)
                 self.send_response(200); self.send_header('Content-Type','application/octet-stream'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
         raise Fault(404,'Not found')
 
@@ -778,32 +1068,41 @@ def direct_discovery(sock, core, stop):
 class ClientRegistry:
     """Short-lived local UI leases. The launcher owns automatic side effects while alive."""
     def __init__(self, parent):
-        self.parent=parent; self.lock=threading.Lock(); self.clients={}; self.primary=None
+        self.parent=parent; self.lock=threading.Lock(); self.clients={}; self.primary=None; self.generation=0
     def alive(self,pid):
         if not pid: return False
         try: os.kill(pid,0); return True
         except OSError: return False
     def prune(self):
         now=time.monotonic()
+        before=len(self.clients)
         self.clients={k:v for k,v in self.clients.items() if v[1]>now and self.alive(v[0])}
+        if len(self.clients)!=before: self.generation+=1
         if self.primary not in self.clients: self.primary=None
     def touch(self,client,pid):
         if not self.alive(pid): raise Fault(400,'Client no longer running')
         with self.lock:
             self.prune()
             if client not in self.clients and len(self.clients)>=16: raise Fault(429,'Too many local clients')
+            if client not in self.clients or self.clients[client][0]!=pid: self.generation+=1
             self.clients[client]=(pid,time.monotonic()+30)
             if self.alive(self.parent): primary=pid==self.parent
             else:
                 if self.primary is None: self.primary=client
                 primary=self.primary==client
             return {'primary':primary}
+    def roster(self):
+        with self.lock:
+            self.prune()
+            clients={k:v[0] for k,v in self.clients.items()}
+            return {'clients':clients,'generation':self.generation,
+                    'unregisteredParent':self.alive(self.parent) and self.parent not in clients.values()}
     def has_clients(self):
         with self.lock:
             self.prune(); return bool(self.clients)
 
 def main():
-    ap=argparse.ArgumentParser(); ap.add_argument('--state',required=True); ap.add_argument('--ready',required=True); ap.add_argument('--port',type=int,default=43831); ap.add_argument('--parent-pid',type=int); a=ap.parse_args()
+    ap=argparse.ArgumentParser(); ap.add_argument('--state',required=True); ap.add_argument('--ready',required=True); ap.add_argument('--port',type=int,default=43831); ap.add_argument('--parent-pid',type=int); ap.add_argument('--activation-hold',action='store_true'); a=ap.parse_args()
     os.umask(0o077); root=Path(a.state); root.mkdir(mode=0o700,parents=True,exist_ok=True); instance=open(root/'instance.lock','a');
     try: fcntl.flock(instance,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError: raise SystemExit('Share Beta core is already running')
@@ -820,8 +1119,9 @@ def main():
                 elif time.monotonic()-idle_since>=35: os.kill(os.getpid(),15); return
                 time.sleep(2)
         threading.Thread(target=watch_parent,daemon=True).start()
-    core=Core(a.state); token=os.environ['DROPSHELF_ADMIN_TOKEN']; context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version=ssl.TLSVersion.TLSv1_2; context.load_cert_chain(core.cert,core.key)
+    core=Core(a.state); token=os.environ['DROPSHELF_ADMIN_TOKEN']; context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); context.minimum_version=ssl.TLSVersion.TLSv1_2; context.options |= ssl.OP_NO_COMPRESSION; context.load_cert_chain(core.cert,core.key)
     core.client_registry=registry
+    if a.activation_hold: core.maintenance.hold_startup(os.environ.pop('DROPSHELF_ACTIVATION_TOKEN',''))
     peer=Server(('0.0.0.0',a.port),core,tls=context); core.port=peer.server_port; admin=Server(('127.0.0.1',0),core,admin=token)
     thread=threading.Thread(target=peer.serve_forever,daemon=True); thread.start(); advertisement=None
     discovery_sock=None; discovery_stop=threading.Event()

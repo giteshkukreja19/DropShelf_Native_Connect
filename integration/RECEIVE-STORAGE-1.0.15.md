@@ -1,0 +1,10 @@
+# Receive storage — development candidate only
+
+Installed production-compatible baseline remains engine 0.42.0. Candidate 0.43.0 adds receiveStorageAPI: 1 to GET /component/info. Do not deploy or enable custom storage until coordinated activation and both clients support this API and its path policy. No public release. This is not yet a Main implementation request.
+
+- GET /receive-storage (authenticated loopback admin): {folder, defaultFolder, custom, available}.
+- POST /receive-storage with exactly {"folder":"/absolute/existing/folder"} or {"folder":null} resets to default. User chooses the location through a native folder picker. Never accept a phone-supplied path. Existing files and history are not moved or deleted.
+- Only a writable, user-owned existing directory on the same volume as Partial is allowed. Engine state and its ancestors/descendants cannot be chosen. The canonical directory identity (device/inode) is stored; changes to that identity fail safely. Pending incoming uploads block preference changes. New file uploads fail while the configured destination is unavailable. Text files remain private in the default Received directory.
+- Completed history records retain the exact saved path; custom file records also include storage_identity. The host must validate paths against the authenticated recorded folder identity and reject symlinks/missing files, not assume all files are under the default folder. Historical folder paths must remain readable after reset. Never treat an arbitrary path in a manifest as authorization.
+- No-overwrite hardlink commit retains same-volume atomicity, with unique suffixes on collision. No cross-volume copies in this candidate. If a configured folder disappears during an incoming transfer, restore the original folder before retrying; never silently redirect.
+- Rollback to the legacy engine does not remove external files, but the legacy UI cannot resolve custom history paths; live enablement requires both hosts' compatible path handling and rollback UX. Existing engine 0.42.0 and state untouched by the ordinary installer.

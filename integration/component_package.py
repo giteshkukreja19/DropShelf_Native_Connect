@@ -8,7 +8,7 @@ FILES={'server.py','manifest-v1.json'}
 MAX_SIZE=2*1024*1024
 
 def sha(data): return hashlib.sha256(data).hexdigest()
-def openssl(args): subprocess.run(['openssl',*args],check=True,stdout=subprocess.DEVNULL)
+def openssl(args): subprocess.run([os.environ.get('CONNECT_OPENSSL','openssl'),*args],check=True,stdout=subprocess.DEVNULL)
 def make(key,out):
     import runpy
     engine=runpy.run_path(str(ROOT/'core/server.py'))

@@ -1,0 +1,214 @@
+{
+  "schema": 1,
+  "engineVersion": "0.42.0",
+  "sections": [
+    {
+      "id": "pairing",
+      "title": "Pair Android",
+      "controls": [
+        {
+          "id": "pairingPanel",
+          "kind": "slot",
+          "slot": "pairing",
+          "label": "Pair Android"
+        }
+      ]
+    },
+    {
+      "id": "network",
+      "title": "Direct Wi-Fi",
+      "controls": [
+        {
+          "id": "networkHelp",
+          "kind": "text",
+          "label": "Share over a private local network without internet."
+        },
+        {
+          "id": "autoJoin",
+          "kind": "toggle",
+          "label": "Auto-join selected trusted phone",
+          "binding": "autoJoin"
+        },
+        {
+          "id": "autoReturn",
+          "kind": "toggle",
+          "label": "Return to previous Wi-Fi after transfers",
+          "binding": "autoReturn"
+        },
+        {
+          "id": "wifiAccess",
+          "kind": "button",
+          "label": "Allow Wi-Fi discovery",
+          "action": "host.wifiAccess"
+        },
+        {
+          "id": "directPanel",
+          "kind": "slot",
+          "slot": "directNetwork",
+          "label": "Direct network status"
+        }
+      ]
+    },
+    {
+      "id": "devices",
+      "title": "Devices",
+      "controls": [
+        {
+          "id": "pause",
+          "kind": "toggle",
+          "label": "Pause connection",
+          "binding": "manualPause"
+        },
+        {
+          "id": "devicePanel",
+          "kind": "slot",
+          "slot": "devices",
+          "label": "Paired devices"
+        }
+      ]
+    },
+    {
+      "id": "send",
+      "title": "Send to Android",
+      "controls": [
+        {
+          "id": "sendPanel",
+          "kind": "slot",
+          "slot": "sendShelf",
+          "label": "Send shelf"
+        }
+      ]
+    },
+    {
+      "id": "clipboard",
+      "title": "Clipboard",
+      "controls": [
+        {
+          "id": "autoCopy",
+          "kind": "toggle",
+          "label": "Automatically receive phone clipboard",
+          "binding": "autoCopy"
+        },
+        {
+          "id": "autoSend",
+          "kind": "toggle",
+          "label": "Automatically send copied Mac text",
+          "binding": "autoSend"
+        },
+        {
+          "id": "clipboardHelp",
+          "kind": "text",
+          "label": "Trusted devices only. Turn off sync before copying private information."
+        },
+        {
+          "id": "sendClipboard",
+          "kind": "button",
+          "label": "Send clipboard to phone",
+          "action": "host.sendClipboard"
+        }
+      ]
+    },
+    {
+      "id": "history",
+      "title": "Receiving shelves",
+      "controls": [
+        {
+          "id": "historyPanel",
+          "kind": "slot",
+          "slot": "receivedHistory",
+          "label": "Received files"
+        },
+        {
+          "id": "receivedFolder",
+          "kind": "button",
+          "label": "Received folder",
+          "action": "host.receivedFolder"
+        },
+        {
+          "id": "clearHistory",
+          "kind": "button",
+          "label": "Clear history (keep files)",
+          "action": "engine.clearHistory",
+          "confirmation": true
+        }
+      ]
+    },
+    {
+      "id": "diagnostics",
+      "title": "Engine health & diagnostics",
+      "controls": [
+        {
+          "id": "diagnosticsPanel",
+          "kind": "slot",
+          "slot": "diagnostics",
+          "label": "Connection diagnostics"
+        },
+        {
+          "id": "engineHealthHelp",
+          "kind": "text",
+          "label": "Run a local engine health check. The result is recorded in diagnostic logs."
+        },
+        {
+          "id": "engineHealth",
+          "kind": "button",
+          "label": "Check engine health",
+          "action": "engine.checkHealth",
+          "confirmation": true
+        },
+        {
+          "id": "openLogs",
+          "kind": "button",
+          "label": "Open logs",
+          "action": "host.openLogs"
+        },
+        {
+          "id": "clearLogs",
+          "kind": "button",
+          "label": "Clear diagnostic logs",
+          "action": "engine.clearLogs",
+          "confirmation": true
+        }
+      ]
+    }
+  ],
+  "shelfActions": [
+    {
+      "id": "sendAndroid",
+      "label": "Send to Android",
+      "action": "host.sendShelfSelection"
+    }
+  ],
+  "pages": [
+    {
+      "id": "pageDevices",
+      "title": "Devices",
+      "sectionIDs": [
+        "pairing",
+        "network",
+        "devices"
+      ]
+    },
+    {
+      "id": "pageSharing",
+      "title": "Sharing",
+      "sectionIDs": [
+        "send",
+        "clipboard"
+      ]
+    },
+    {
+      "id": "pageHistory",
+      "title": "History",
+      "sectionIDs": [
+        "history"
+      ]
+    },
+    {
+      "id": "pageLogs",
+      "title": "Logs",
+      "sectionIDs": [
+        "diagnostics"
+      ]
+    }
+  ]
+}

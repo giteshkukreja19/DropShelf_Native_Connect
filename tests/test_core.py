@@ -51,7 +51,7 @@ class CoreTest(unittest.TestCase):
         self.start(); self.assertTrue(self.req('/v1/ping',token=phone['token'])['ok'])
 
     def test_component_manifest_and_action_boundary(self):
-        info=self.req('/component/info',admin=True); self.assertEqual(info['engineVersion'],'0.42.0'); self.assertEqual(info['uiSchema'],1)
+        info=self.req('/component/info',admin=True); self.assertEqual(info['engineVersion'],'0.43.0'); self.assertEqual(info['uiSchema'],1)
         manifest=self.req('/ui/manifest',admin=True); self.assertEqual(manifest['engineVersion'],info['engineVersion'])
         self.assertEqual(manifest,json.loads((ROOT/'integration/manifest-v1.json').read_text()))
         self.req('/ui/manifest',admin=True,token='wrong',expected=401)

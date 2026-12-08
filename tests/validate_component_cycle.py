@@ -12,7 +12,7 @@ def main(old):
         subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(key)],check=True)
         subprocess.run(['openssl','pkey','-in',str(key),'-pubout','-out',str(pub)],check=True,stdout=subprocess.DEVNULL)
         roots=[]
-        for src,version,floor in [(old,'0.40.0','0.39.0'),(ROOT,'0.42.0','0.40.0')]:
+        for src,version,floor in [(old,'0.40.0','0.39.0'),(ROOT,'0.43.0','0.40.0')]:
             pack=runpy.run_path(str(src/'integration/component_package.py'))
             archive=d/(version+'.zip'); stage=d/version; stage.mkdir()
             pack['make'](key,archive)
@@ -29,7 +29,7 @@ def main(old):
             received=pathlib.Path(case.req('/status',admin=True)['received'][0]['path'])
             body={'schema':1,'action':'engine.checkHealth'}
             case.req('/ui/action','POST',body,admin=True,expected=404)
-            for root,version,has_action in [(roots[1],'0.42.0',True),(roots[0],'0.40.0',False)]:
+            for root,version,has_action in [(roots[1],'0.43.0',True),(roots[0],'0.40.0',False)]:
                 case.stop(); test_core.ROOT=root; case.start()
                 assert case.info['pin']==pin
                 assert case.req('/component/info',admin=True)['engineVersion']==version

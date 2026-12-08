@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "engineVersion": "0.42.0",
+  "engineVersion": "0.43.0",
   "sections": [
     {
       "id": "pairing",
@@ -86,19 +86,19 @@
         {
           "id": "autoCopy",
           "kind": "toggle",
-          "label": "Automatically receive phone clipboard",
+          "label": "Phone → Mac: automatically receive copied text",
           "binding": "autoCopy"
         },
         {
           "id": "autoSend",
           "kind": "toggle",
-          "label": "Automatically send copied Mac text",
+          "label": "Mac → Phone: automatically send copied text",
           "binding": "autoSend"
         },
         {
           "id": "clipboardHelp",
           "kind": "text",
-          "label": "Trusted devices only. Turn off sync before copying private information."
+          "label": "Text only, trusted devices and local Wi-Fi. On Android, automatic sending requires the selected DropShelf Keyboard; manual clipboard sharing is available with other keyboards. Turn off sync before copying private information."
         },
         {
           "id": "sendClipboard",
@@ -168,6 +168,39 @@
           "action": "engine.clearLogs",
           "confirmation": true
         }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "id": "pageDevices",
+      "title": "Devices",
+      "sectionIDs": [
+        "pairing",
+        "network",
+        "devices"
+      ]
+    },
+    {
+      "id": "pageSharing",
+      "title": "Sharing",
+      "sectionIDs": [
+        "send",
+        "clipboard"
+      ]
+    },
+    {
+      "id": "pageHistory",
+      "title": "History",
+      "sectionIDs": [
+        "history"
+      ]
+    },
+    {
+      "id": "pageLogs",
+      "title": "Logs",
+      "sectionIDs": [
+        "diagnostics"
       ]
     }
   ],

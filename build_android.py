@@ -86,7 +86,7 @@ def main():
             proc=subprocess.Popen([str(executable),'--no-daemon','--console=plain',':app:assembleDebug'],cwd=ROOT/'android',env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
             for line in proc.stdout:print(line,end='');f.write(line);f.flush()
             if proc.wait()!=0:sys.exit(f'Android build failed. Send {log}')
-    src=ROOT/'android/app/build/outputs/apk/debug/app-debug.apk'; out=ROOT/'DropShelf-Connect-Android-1.0.1-debug.apk'
+    src=ROOT/'android/app/build/outputs/apk/debug/app-debug.apk'; out=ROOT/'DropShelf-Connect-Android-1.1.0-debug.apk'
     if not src.is_file():sys.exit('APK output not found.')
     verify_scanner_classes(src)
     shutil.copy2(src,out);print('APK:',out)

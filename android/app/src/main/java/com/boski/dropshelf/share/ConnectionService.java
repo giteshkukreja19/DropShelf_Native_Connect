@@ -36,7 +36,7 @@ public final class ConnectionService extends Service {
     static synchronized boolean recentSuccess(MainActivity.Peer p,boolean direct,long now){return active&&directRequired==direct&&sameRoute(paired,p)&&lastSuccess>0&&now-lastSuccess<12000;}
     private static boolean sameIdentity(MainActivity.Peer a,MainActivity.Peer b){return a!=null&&b!=null&&a.pin.equals(b.pin)&&a.token.equals(b.token)&&a.service.equals(b.service)&&a.permanent==b.permanent;}
     private static boolean sameRoute(MainActivity.Peer a,MainActivity.Peer b){return sameIdentity(a,b)&&a.host.equals(b.host)&&a.port==b.port;}
-    static void kick(){ConnectionService s=instance;if(s!=null&&s.worker!=null&&s.kickQueued.compareAndSet(false,true))try{s.worker.execute(()->{s.kickQueued.set(false);s.nextRetry=0;s.nextPoll=0;s.runScheduledTick();});}catch(RejectedExecutionException ignored){s.kickQueued.set(false);}}
+    static void kick(){ConnectionService s=instance;if(s!=null&&s.worker!=null&&s.kickQueued.compareAndSet(false,true))try{s.worker.execute(()->{s.kickQueued.set(false);s.nextRetry=0;s.nextPoll=0;s.emptyPolls=0;s.runScheduledTick();});}catch(RejectedExecutionException ignored){s.kickQueued.set(false);}}
     private static volatile MainActivity.Peer paired;
     private static volatile boolean autoReceive, autoClipboard;
     private static volatile ConnectionService instance;
@@ -52,6 +52,7 @@ public final class ConnectionService extends Service {
     boolean autoClipboardReady(){return active&&instance==this&&!ConnectionPolicy.paused()&&!ClipboardSync.sendingFromNotification&&AutoClipboard.authorized(this,paired);}
     private volatile DirectTransport transport;
     private long nextRetry, lastDiscovery, nextPoll;
+    private int emptyPolls; // worker-owned, saturating idle counter
     private ScheduledFuture<?> scheduledTick; // worker-owned, never accessed by Activity
     private static final int ROUTER_TIMEOUT=12000;
     private String notificationStatus="";
@@ -92,7 +93,7 @@ public final class ConnectionService extends Service {
             }
             ConnectionPolicy.configure(MainActivity.prefs(this).getInt("idleMinutes31",0),MainActivity.prefs(this).getBoolean("pause31",false),SystemClock.elapsedRealtime());
             if(worker==null){ScheduledThreadPoolExecutor scheduler=new ScheduledThreadPoolExecutor(1);scheduler.setRemoveOnCancelPolicy(true);worker=scheduler;worker.execute(this::runScheduledTick);
-                try{ConnectivityManager cm=getSystemService(ConnectivityManager.class);networkCallback=new ConnectivityManager.NetworkCallback(){@Override public void onAvailable(Network n){kick();}@Override public void onLost(Network n){kick();}};cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),networkCallback);}catch(RuntimeException e){networkCallback=null;}
+                try{ConnectivityManager cm=getSystemService(ConnectivityManager.class);networkCallback=new ConnectivityManager.NetworkCallback(){@Override public void onAvailable(Network n){if(ConnectionPolicy.allowNetworkKick(SystemClock.elapsedRealtime()))kick();}@Override public void onLost(Network n){if(ConnectionPolicy.allowNetworkKick(SystemClock.elapsedRealtime()))kick();}};cm.registerNetworkCallback(new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),networkCallback);}catch(RuntimeException e){networkCallback=null;}
             }
             if(automaticClipboard==null)automaticClipboard=new AutoClipboard(this);
             report("Background connection enabled");
@@ -155,8 +156,9 @@ public final class ConnectionService extends Service {
                 try(DatagramSocket socket=new DatagramSocket(null)){
                     if(n!=null)n.bindSocket(socket);socket.bind(new InetSocketAddress(a.getAddress(),0));socket.setBroadcast(true);socket.setSoTimeout(900);socket.send(new DatagramPacket(bytes,bytes.length,broadcast,old.port));
                     long deadline=SystemClock.elapsedRealtime()+900;
+                    DatagramPacket packet=new DatagramPacket(new byte[256],256);
                     while(permitted(old)&&SystemClock.elapsedRealtime()<deadline){
-                        DatagramPacket packet=new DatagramPacket(new byte[256],256);socket.receive(packet);InetAddress target=packet.getAddress();
+                        packet.setLength(packet.getData().length);socket.receive(packet);InetAddress target=packet.getAddress();
                         if(!query.equals(new String(packet.getData(),0,packet.getLength(),StandardCharsets.US_ASCII))||!MainActivity.onLink(a.getAddress(),target,a.getNetworkPrefixLength())||!target.isSiteLocalAddress()||target.equals(a.getAddress()))continue;
                         MainActivity.Peer next=new MainActivity.Peer(target.getHostAddress(),old.port,old.pin,old.token,old.service,old.permanent);
                         InetAddress source=directRequired?a.getAddress():null;
@@ -196,15 +198,17 @@ public final class ConnectionService extends Service {
             Network n=directRequired?null:localNetwork(p);JSONObject beat=new JSONObject(new String(req(p,n,"GET",ConnectionPolicy.heartbeat(),null),StandardCharsets.UTF_8));
             ConnectionPolicy.observe(beat.optBoolean("macPaused"),beat.optBoolean("windowOpen",true),SystemClock.elapsedRealtime());
             String returnId=beat.optString("directReturn","");if(directRequired&&returnId.matches("[a-f0-9]{32}")&&permitted(p)&&beginReturn()){try{req(p,n,"POST","/v1/direct-return",new JSONObject().put("id",returnId).toString().getBytes(StandardCharsets.UTF_8));returnToRouter(this);nextPoll=SystemClock.elapsedRealtime()+3000;return;}catch(Exception e){returning=false;throw e;}}
-            nextRetry=0;nextPoll=SystemClock.elapsedRealtime()+ConnectionPolicy.interval();
+            nextRetry=0;nextPoll=SystemClock.elapsedRealtime()+ConnectionPolicy.backgroundInterval(autoClipboard,autoReceive,emptyPolls);
             if(ConnectionPolicy.paused()){report(ConnectionPolicy.label());DirectTransport t=transport;if(t!=null)t.close();transport=null;return;}
             report("Connected in background · "+(directRequired?"Direct Wi-Fi":"Local Wi-Fi")+(autoReceive?"":" · Auto receive off"));
             if(autoClipboard&&p.permanent&&permitted(p)&&!ClipboardSync.sendingFromNotification&&ClipboardSync.unlocked(this)){
-                try { JSONObject clip=new JSONObject(new String(req(p,n,"GET","/v1/clipboard",null),StandardCharsets.UTF_8)); String text=clip.optString("text",""); if(!text.isEmpty())new Handler(Looper.getMainLooper()).post(()->{if(active&&paired==p&&autoClipboard&&!ConnectionPolicy.paused()&&!ClipboardSync.sendingFromNotification&&ClipboardSync.unlocked(this))ClipboardSync.apply(this,text);}); }catch(Exception ignored){ /* Optional clipboard channel. */ }
+                try { ClipboardDelivery.poll(this,AutoClipboard.identity(p),beat.optInt("clipboardAPI",1)>=2,()->permitted(p)&&autoClipboard&&!ConnectionPolicy.paused()&&!ClipboardSync.sendingFromNotification&&ClipboardSync.unlocked(this),(method,path,body)->new JSONObject(new String(req(p,n,method,path,body==null?null:body.toString().getBytes(StandardCharsets.UTF_8)),StandardCharsets.UTF_8))); }catch(Exception ignored){ /* Optional clipboard channel. */ }
             }
             if(!autoReceive||!permitted(p)||ConnectionPolicy.paused())return;
             JSONArray list=new JSONObject(new String(req(p,n,"GET","/v1/offers",null),StandardCharsets.UTF_8)).getJSONArray("offers");
-            if(list.length()==0||!permitted(p))return;
+            if(!permitted(p))return;
+            if(list.length()==0){emptyPolls=Math.min(3,emptyPolls+1);nextPoll=SystemClock.elapsedRealtime()+ConnectionPolicy.backgroundInterval(autoClipboard,autoReceive,emptyPolls);return;}
+            emptyPolls=0;nextPoll=SystemClock.elapsedRealtime()+ConnectionPolicy.interval();
             // Publish the lease before rechecking foreground state. The foreground receiver also checks this lease.
             receiving=true;if(uiVisible||!permitted(p))return;report("Receiving file in background…");
             if(!directRequired&&Build.VERSION.SDK_INT<34)try{
@@ -216,7 +220,7 @@ public final class ConnectionService extends Service {
                 if(i>0&&(uiVisible||ConnectionPolicy.paused()||SystemClock.elapsedRealtime()-batchStart>30000))break;
                 wake.acquire(120000); download(p,n,list.getJSONObject(i),wake);
             }
-        }catch(Exception e){if(MainActivity.revoked(p)||!active)return;nextRetry=SystemClock.elapsedRealtime()+ConnectionPolicy.failure(SystemClock.elapsedRealtime());String detail=e.getMessage();report("Background reconnecting"+(detail!=null&&detail.matches("HTTP [0-9]{3}|No local Wi-Fi route|Direct Wi-Fi unavailable|Direct interface lost|No direct on-link route|VPN active")?" · "+detail:" · local connection interrupted"));DirectTransport t=transport;if(t!=null)t.close();transport=null;receiving=false;if(!"HTTP 401".equals(detail)&&!"HTTP 403".equals(detail))recover(p);if(ConnectionPolicy.paused())report(ConnectionPolicy.label());}
+        }catch(Exception e){if(MainActivity.revoked(p)||!active)return;emptyPolls=0;nextRetry=SystemClock.elapsedRealtime()+ConnectionPolicy.failure(SystemClock.elapsedRealtime());String detail=e.getMessage();report("Background reconnecting"+(detail!=null&&detail.matches("HTTP [0-9]{3}|No local Wi-Fi route|Direct Wi-Fi unavailable|Direct interface lost|No direct on-link route|VPN active")?" · "+detail:" · local connection interrupted"));DirectTransport t=transport;if(t!=null)t.close();transport=null;receiving=false;if(!"HTTP 401".equals(detail)&&!"HTTP 403".equals(detail))recover(p);if(ConnectionPolicy.paused())report(ConnectionPolicy.label());}
         finally{receiving=false;try{if(wifi!=null&&wifi.isHeld())wifi.release();}finally{if(wake.isHeld())wake.release();}}
     }
     // Explicit user action only. Separate short-lived pinned connection, so a file download
@@ -266,7 +270,8 @@ public final class ConnectionService extends Service {
         if(!uid.matches("[a-f0-9]{32}")||!sha.matches("[a-f0-9]{64}")||size<0||size>100L*1024*1024*1024)throw new IOException("Invalid manifest");
         File dir=new File(getFilesDir(),"Received/"+uid),parts=new File(getFilesDir(),"Partial");dir.mkdirs();parts.mkdirs();
         File dest=new File(dir,name),partial=new File(parts,uid+".part");String path="/v1/offers/"+uid;
-        if(!dest.isFile()||!MainActivity.hash(dest).equals(sha)){
+        if(dest.exists()&&(!dest.isFile()||dest.length()!=size||!MainActivity.hash(dest).equals(sha)))throw new IOException("Existing received file differs; it has been kept");
+        if(!dest.exists()){
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             try(RandomAccessFile f=new RandomAccessFile(partial,"rw")){
                 if(f.length()>size)f.setLength(0);long remain=f.length();byte[] prefix=new byte[262144];f.seek(0);
@@ -285,7 +290,7 @@ public final class ConnectionService extends Service {
                 f.getFD().sync();
             }
             if(!MainActivity.hex(digest.digest()).equals(sha)){partial.delete();throw new IOException("Digest mismatch");}
-            if(dest.exists()||!partial.renameTo(dest))throw new IOException("Cannot finalize; existing file protected");
+            TransferIO.publishVerified(partial,dest);
         }
         req(p,n,"POST",path+"/finish",new JSONObject().put("sha",sha).toString().getBytes(StandardCharsets.UTF_8));
         report("File received and verified · background connected");
