@@ -248,6 +248,9 @@ public class MainActivity extends Activity {
         EditText routeField=field(advanced,"Mac IPv4 address",true);
         button(advanced,"Use address",v->changeRoute(routeField.getText().toString().trim()));
         pages[2].removeView(trust);pages[2].addView(trust);
+        LinearLayout updates=card(pages[2]); sectionTitle(updates,"Software updates");
+        Button checkUpdate=button(updates,"Check for updates",v->checkForUpdates((Button)v));
+        label(updates,"Checks GitHub for preview releases. Installation is manual.",13,false,R.color.ds_secondary);
         label(pages[2],"DropShelf Connect " + installedVersionName(),12,false,R.color.ds_secondary).setPadding(0,dp(16),0,dp(8));
         View divider=new View(this);divider.setBackgroundColor(color(R.color.ds_border));navHost.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
         nav=new LinearLayout(this); nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(8),dp(4),dp(8),dp(4)); nav.setBackgroundColor(color(R.color.ds_card));
@@ -714,6 +717,27 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int req,String[] permissions,int[] results){super.onRequestPermissionsResult(req,permissions,results);if(req==P2P_PERMISSION||req==HOTSPOT_PERMISSION){if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){if(req==P2P_PERMISSION)toggleP2p();else toggleHotspot();}else message("Nearby devices permission is required for a direct connection.");}if(req==BACKGROUND_PERMISSION){backgroundStartPending=false;if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED&&backgroundSwitch.isChecked())startBackground();else backgroundSwitch.setChecked(false);}}
     private void stopDiscovery(){if(nsd!=null&&discovery!=null)try{nsd.stopServiceDiscovery(discovery);}catch(Exception ignored){}discovery=null;}
+    private void checkForUpdates(Button button) {
+        button.setEnabled(false); button.setText("Checking…");
+        final String current=installedVersionName();
+        new Thread(()->{
+            String result=null; boolean success=false;
+            try { result=ReleaseCheck.check(current); success=true; } catch(Exception ignored) {}
+            final String next=result; final boolean ok=success;
+            runOnUiThread(()->{
+                if(destroyed || isFinishing())return;
+                button.setEnabled(true);button.setText("Check for updates");
+                AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Software updates")
+                    .setMessage(!ok?"Could not check GitHub. Verify internet access and repository visibility, then retry.":next==null?"No newer preview was found.":"Version "+next+" is available. Open GitHub to review and install it manually.")
+                    .setNegativeButton("Close",null);
+                if(ok&&next!=null)dialog.setPositiveButton("Open GitHub",(d,w)->{
+                    try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(ReleaseCheck.RELEASES_PAGE))); }
+                    catch(ActivityNotFoundException e){Toast.makeText(this,"No browser available",Toast.LENGTH_SHORT).show();}
+                });
+                dialog.show();
+            });
+        },"Connect-release-check").start();
+    }
     private String installedVersionName() {
         try {
             String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;

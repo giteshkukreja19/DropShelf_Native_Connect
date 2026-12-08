@@ -26,6 +26,21 @@ final class LoopbackOnly: NSObject, URLSessionTaskDelegate {
 struct Invite: Decodable { let code: String; let expiresIn: Int }
 
 @MainActor final class Model: ObservableObject {
+    @Published var checkingUpdate = false
+    @Published var updateResult: String?
+    @Published var updateAvailable = false
+    func checkForUpdates() {
+        guard !checkingUpdate else { return }; checkingUpdate = true; updateAvailable = false
+        Task {
+            defer { checkingUpdate = false }
+            do {
+                let current = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? ""
+                let next = try await ReleaseCheck.check(current: current)
+                updateAvailable = next != nil
+                updateResult = next.map { "Version \($0) is available. Open GitHub to review and install the preview manually." } ?? "No newer preview with a Mac installer was found."
+            } catch { updateResult = "Could not check GitHub. Verify internet access and repository visibility, then retry." }
+        }
+    }
     @Published var pairings: [PairRequest] = []
     @Published var manualPause = UserDefaults.standard.bool(forKey:"manualPause31") { didSet { UserDefaults.standard.set(manualPause,forKey:"manualPause31"); Task { await publishPolicy() } } }
     private var publishedPause: Bool?, publishedWindow: Bool?, policyBusy = false
@@ -628,7 +643,7 @@ struct Content: View {
                     }.padding(.trailing,4)
                 }
             }
-            Divider(); HStack { Text(m.message).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading); if !m.ready { Button("Retry core") { m.retryCore() } }; Menu("Logs") {
+            Divider(); HStack { Text(m.message).font(.caption).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth:.infinity,alignment:.leading); if !m.ready { Button("Retry core") { m.retryCore() } }; Button(m.checkingUpdate ? "Checking…" : "Check for Updates") { m.checkForUpdates() }.disabled(m.checkingUpdate); Menu("Logs") {
                 Button("Reveal diagnostic log") { m.openLogs() }
                 Button("Clear diagnostic logs…") { clearingLogs = true; confirmCleanup = true }.disabled(!m.ready || m.historyBusy)
             }.fixedSize() }.frame(height:32)
@@ -637,6 +652,10 @@ struct Content: View {
             Button(clearingLogs ? "Clear logs" : "Clear history",role:.destructive) { if clearingLogs { m.clearLogs() } else { m.hideHistory() } }
             Button("Cancel",role:.cancel) {}
         } message: { Text(clearingLogs ? "Existing diagnostic messages will be erased. New events will continue to be logged." : "Downloaded files, trusted pairing and active transfers will be kept. Only completed entries will be removed from this list.") }
+        .alert("Software Updates",isPresented:Binding(get:{ m.updateResult != nil },set:{ if !$0 { m.updateResult = nil } })) {
+            if m.updateAvailable { Button("Open GitHub Releases") { if let url = URL(string: ReleaseCheck.releasesPage) { NSWorkspace.shared.open(url) } } }
+            Button("OK",role:.cancel) { m.updateResult = nil }
+        } message: { Text(m.updateResult ?? "") }
         .alert("File action failed",isPresented:Binding(get:{ m.fileActionError != nil },set:{ if !$0 { m.fileActionError = nil } })) {
             Button("OK",role:.cancel) { m.fileActionError = nil }
         } message: { Text(m.fileActionError ?? "") }
