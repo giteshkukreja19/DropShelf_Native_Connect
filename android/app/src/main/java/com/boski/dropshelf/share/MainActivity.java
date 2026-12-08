@@ -248,7 +248,7 @@ public class MainActivity extends Activity {
         EditText routeField=field(advanced,"Mac IPv4 address",true);
         button(advanced,"Use address",v->changeRoute(routeField.getText().toString().trim()));
         pages[2].removeView(trust);pages[2].addView(trust);
-        label(pages[2],"DropShelf Connect 0.42.0",12,false,R.color.ds_secondary).setPadding(0,dp(16),0,dp(8));
+        label(pages[2],"DropShelf Connect " + installedVersionName(),12,false,R.color.ds_secondary).setPadding(0,dp(16),0,dp(8));
         View divider=new View(this);divider.setBackgroundColor(color(R.color.ds_border));navHost.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
         nav=new LinearLayout(this); nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(8),dp(4),dp(8),dp(4)); nav.setBackgroundColor(color(R.color.ds_card));
         navHost.addView(nav,new LinearLayout.LayoutParams(-1,-2));
@@ -714,4 +714,12 @@ public class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int req,String[] permissions,int[] results){super.onRequestPermissionsResult(req,permissions,results);if(req==P2P_PERMISSION||req==HOTSPOT_PERMISSION){if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED){if(req==P2P_PERMISSION)toggleP2p();else toggleHotspot();}else message("Nearby devices permission is required for a direct connection.");}if(req==BACKGROUND_PERMISSION){backgroundStartPending=false;if(results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED&&backgroundSwitch.isChecked())startBackground();else backgroundSwitch.setChecked(false);}}
     private void stopDiscovery(){if(nsd!=null&&discovery!=null)try{nsd.stopServiceDiscovery(discovery);}catch(Exception ignored){}discovery=null;}
+    private String installedVersionName() {
+        try {
+            String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return version == null ? "Unknown" : version;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "Unknown";
+        }
+    }
 }

@@ -524,7 +524,7 @@ struct Content: View {
     }
     var body: some View {
         VStack(alignment:.leading, spacing:14) {
-            HStack { ConnectBrandIcon(); VStack(alignment:.leading) { Text("DropShelf Connect").font(.title2.bold()); Text("0.42.0 · Private device connection").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(m.connectionPaused ? "Paused" : m.devices.contains(where:{$0.online}) ? "Connected" : "Offline",systemImage:m.connectionPaused ? "pause.circle.fill" : m.devices.contains(where:{$0.online}) ? "checkmark.circle.fill" : "circle.dashed").font(.caption.weight(.semibold)).foregroundStyle(m.connectionPaused ? Color.orange : m.devices.contains(where:{$0.online}) ? Color.green : Color.secondary).padding(.horizontal,10).padding(.vertical,6).background(.thinMaterial,in:Capsule()) }
+            HStack { ConnectBrandIcon(); VStack(alignment:.leading) { Text("DropShelf Connect").font(.title2.bold()); Text("\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown") · Private device connection").font(.caption).foregroundStyle(.secondary) }; Spacer(); Label(m.connectionPaused ? "Paused" : m.devices.contains(where:{$0.online}) ? "Connected" : "Offline",systemImage:m.connectionPaused ? "pause.circle.fill" : m.devices.contains(where:{$0.online}) ? "checkmark.circle.fill" : "circle.dashed").font(.caption.weight(.semibold)).foregroundStyle(m.connectionPaused ? Color.orange : m.devices.contains(where:{$0.online}) ? Color.green : Color.secondary).padding(.horizontal,10).padding(.vertical,6).background(.thinMaterial,in:Capsule()) }
             HStack(alignment:.top,spacing:16) {
                 ScrollView {
                 VStack(alignment:.leading, spacing:10) {

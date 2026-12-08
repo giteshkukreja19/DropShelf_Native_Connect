@@ -10,7 +10,7 @@ if subprocess.run(['pgrep','-x','DropShelfConnectNative'],stdout=subprocess.DEVN
 with tempfile.TemporaryDirectory(prefix='dropshelf-share-beta-') as temp:
     app=pathlib.Path(temp)/dest.name; c=app/'Contents'; (c/'MacOS').mkdir(parents=True); (c/'Resources').mkdir()
     shutil.copy2(root/'core'/'server.py',c/'Resources'/'server.py')
-    info={'CFBundleExecutable':'DropShelfConnectNative','CFBundleIdentifier':'com.boski.dropshelf.connect.native.beta','CFBundleName':'DropShelf Connect Native','CFBundleDisplayName':'DropShelf Connect Native','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.42.0','CFBundleVersion':'43','LSMinimumSystemVersion':'14.0','NSLocationUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocationWhenInUseUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocalNetworkUsageDescription':'Find and transfer files with your paired Android device.','NSBonjourServices':['_dsconnect._tcp','_dspair._tcp'],'SharePython':sys.executable,'NSHighResolutionCapable':True,'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True}}
+    info={'CFBundleExecutable':'DropShelfConnectNative','CFBundleIdentifier':'com.boski.dropshelf.connect.native.beta','CFBundleName':'DropShelf Connect Native','CFBundleDisplayName':'DropShelf Connect Native','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.0.0','CFBundleVersion':'44','LSMinimumSystemVersion':'14.0','NSLocationUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocationWhenInUseUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocalNetworkUsageDescription':'Find and transfer files with your paired Android device.','NSBonjourServices':['_dsconnect._tcp','_dspair._tcp'],'SharePython':sys.executable,'NSHighResolutionCapable':True,'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True}}
     info['NSServices']=[{'NSMenuItem':{'default':'Copy to DropShelf Phone'},'NSMessage':'copyToPhone','NSPortName':'DropShelf Connect Native','NSSendTypes':['public.utf8-plain-text','NSStringPboardType']} ]
     for name in ('ConnectLight.png','ConnectDark.png','DropShelfConnect.icns'):
         shutil.copy2(root/'brand'/name,c/'Resources'/name)
@@ -34,6 +34,6 @@ with tempfile.TemporaryDirectory(prefix='dropshelf-share-beta-') as temp:
             backup.rename(dest); raise
     else: shutil.copytree(app,dest)
 installed=plistlib.loads((dest/'Contents/Info.plist').read_bytes())
-if installed.get('CFBundleShortVersionString')!='0.42.0': sys.exit('Installed version mismatch; check backup and retry.')
+if installed.get('CFBundleShortVersionString')!='1.0.0': sys.exit('Installed version mismatch; check backup and retry.')
 print('Installed:',dest,'version',installed['CFBundleShortVersionString'])
 subprocess.run(['open',str(dest)],check=True)
