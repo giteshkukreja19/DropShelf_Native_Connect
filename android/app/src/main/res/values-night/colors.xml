@@ -1,0 +1,21 @@
+<resources>
+  <color name="ds_background">#0C1424</color>
+  <color name="ds_card">#17253B</color>
+  <color name="ds_control">#243D66</color>
+  <color name="ds_text">#EDF4FF</color>
+  <color name="ds_secondary">#AEBFD8</color>
+  <color name="ds_border">#2C4161</color>
+  <color name="ds_accent">#78B4FF</color>
+  <color name="ds_on_accent">#0B2547</color>
+  <color name="ds_success">#83D6A0</color>
+  <color name="ds_danger">#FFB4AB</color>
+  <color name="ds_accent_ink">#8AC2FF</color>
+  <color name="ds_teal">#68DFCA</color>
+  <color name="ds_violet">#C7B2FF</color>
+  <color name="ds_amber">#FFD08A</color>
+  <color name="ds_connected_bg">#163E41</color>
+  <color name="ds_violet_bg">#342B57</color>
+  <color name="ds_amber_bg">#483719</color>
+  <color name="ds_red_bg">#492C3B</color>
+  <color name="ds_nav_selected">#254B7B</color>
+</resources>

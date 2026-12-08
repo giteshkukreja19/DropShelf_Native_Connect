@@ -1,0 +1,14 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.boski.dropshelf.share'
+    compileSdk 35
+    defaultConfig { applicationId 'com.boski.dropshelf.connect.native.beta'; minSdk 26; targetSdk 35; versionCode 43; versionName '0.42.0' }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies {
+    // Align Kotlin runtime variants pulled in by AndroidX and ZXing.
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.fragment:fragment:1.6.2'
+}
