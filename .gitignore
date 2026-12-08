@@ -54,3 +54,5 @@ local.properties
 keystore.properties
 signing.properties
 !/integration/trust/connect-public.pem
+
+/Connect-Engine-0.43.0/
