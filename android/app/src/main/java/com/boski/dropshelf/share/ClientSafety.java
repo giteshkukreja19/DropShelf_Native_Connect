@@ -19,7 +19,7 @@ final class ClientSafety {
     static boolean request(String host,int port,String method,String path,String token,String label,String type,boolean hasBody){
         if(!ipv4(host)||port<1||port>65535||method==null||!method.matches("GET|POST|PUT")||path==null||path.length()>4096||!path.startsWith("/v1/")||token==null||!token.matches("[A-Za-z0-9_-]{0,256}")||label==null||!label.matches("[A-Za-z0-9 -]{1,64}"))return false;
         for(int i=0;i<path.length();i++)if(path.charAt(i)<=32||path.charAt(i)>=127)return false;
-        return !hasBody||"application/json".equals(type)||"application/octet-stream".equals(type);
+        return !("GET".equals(method)&&hasBody)&&(!hasBody||"application/json".equals(type)||"application/octet-stream".equals(type));
     }
     static boolean sensitiveClipboard(String text){
         if(text==null)return true;

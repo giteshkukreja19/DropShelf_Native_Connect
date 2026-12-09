@@ -9,11 +9,20 @@ MAX_SIZE=2*1024*1024
 
 def sha(data): return hashlib.sha256(data).hexdigest()
 def openssl(args): subprocess.run([os.environ.get('CONNECT_OPENSSL','openssl'),*args],check=True,stdout=subprocess.DEVNULL)
-def make(key,out):
+def payload_paths(engine_version='0.43.0'):
+    if engine_version == '0.43.0':
+        return ROOT/'core/server.py', ROOT/'integration/manifest-v1.json'
+    if engine_version == '0.44.0':
+        return ROOT/'core/candidates/server-0.44.0.py', ROOT/'core/candidates/manifest-0.44.0.json'
+    raise ValueError('Unsupported engine source version')
+
+def make(key,out,engine_version='0.43.0'):
     import runpy
-    engine=runpy.run_path(str(ROOT/'core/server.py'))
-    payload={'server.py':(ROOT/'core/server.py').read_bytes(), 'manifest-v1.json':(ROOT/'integration/manifest-v1.json').read_bytes()}
-    assert json.loads(payload['manifest-v1.json'])==engine['UI_MANIFEST']
+    script, manifest = payload_paths(engine_version)
+    engine=runpy.run_path(str(script))
+    payload={'server.py':script.read_bytes(), 'manifest-v1.json':manifest.read_bytes()}
+    if engine['ENGINE_VERSION'] != engine_version or json.loads(payload['manifest-v1.json']) != engine['UI_MANIFEST']:
+        raise ValueError('Engine/manifest identity mismatch')
     meta={'format':1, 'component':'com.boski.dropshelf.connect.engine', 'version':engine['ENGINE_VERSION'],'uiSchema':1,'adminAPI':1,'peerProtocol':1,'stateFormat':1,'files':{name:sha(data) for name,data in payload.items()}}
     raw=json.dumps(meta,sort_keys=True,separators=(',',':')).encode()
     with tempfile.TemporaryDirectory() as tmp:
@@ -54,9 +63,9 @@ def verify(key,package,minimum_version,stage=None):
 
 def main():
     p=argparse.ArgumentParser(); subs=p.add_subparsers(dest='cmd',required=True)
-    a=subs.add_parser('sign'); a.add_argument('--private-key',type=pathlib.Path,required=True); a.add_argument('--out',type=pathlib.Path,required=True)
+    a=subs.add_parser('sign'); a.add_argument('--private-key',type=pathlib.Path,required=True); a.add_argument('--out',type=pathlib.Path,required=True); a.add_argument('--engine-version',choices=['0.43.0','0.44.0'],default='0.43.0')
     a=subs.add_parser('verify'); a.add_argument('--public-key',type=pathlib.Path,required=True); a.add_argument('--package',type=pathlib.Path,required=True); a.add_argument('--minimum-version',required=True); a.add_argument('--stage',type=pathlib.Path)
     a=p.parse_args()
-    if a.cmd=='sign': make(a.private_key,a.out)
+    if a.cmd=='sign': make(a.private_key,a.out,a.engine_version)
     else: print(json.dumps(verify(a.public_key,a.package,a.minimum_version,a.stage),indent=2))
 if __name__=='__main__': main()

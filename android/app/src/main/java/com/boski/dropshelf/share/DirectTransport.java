@@ -15,6 +15,7 @@ final class DirectTransport implements Closeable {
     private BufferedInputStream in;
     private BufferedOutputStream out;
     private long lastUsed;
+    private final byte[] headerBuffer=new byte[8192];
     static final class Reply { final int status; final byte[] body; Reply(int s,byte[] b){status=s;body=b;} }
     DirectTransport(String host,int port,InetAddress source,String pin,String token){this(host,port,source,pin,token,null,"direct","Direct Wi-Fi");}
     DirectTransport(String host,int port,InetAddress source,String pin,String token,javax.net.SocketFactory bound,String routeKey,String label){this.host=host;this.port=port;this.source=source;this.pin=pin;this.token=token;this.bound=bound;this.routeKey=routeKey;this.label=label;}
@@ -33,10 +34,16 @@ final class DirectTransport implements Closeable {
             in=new BufferedInputStream(socket.getInputStream(),65536);out=new BufferedOutputStream(socket.getOutputStream(),65536);
         }catch(IOException|RuntimeException e){try{raw.close();}catch(IOException ignored){}close();throw e;}
     }
-    private String line() throws IOException {
-        ByteArrayOutputStream b=new ByteArrayOutputStream();int c;
-        while((c=in.read())!=-1){if(c=='\r'){if(in.read()!='\n')throw new IOException("Invalid HTTP line");return b.toString("US-ASCII");}if(c=='\n'||b.size()>=8192)throw new IOException("Invalid HTTP header");b.write(c);}throw new EOFException("Peer closed connection");
+    static String readHeaderLine(InputStream input,byte[] buffer) throws IOException {
+        int count=0,c;
+        while((c=input.read())!=-1){
+            if(c=='\r'){if(input.read()!='\n')throw new IOException("Invalid HTTP line");return new String(buffer,0,count,StandardCharsets.US_ASCII);}
+            if((c<32&&c!='\t')||c>=127||count>=buffer.length)throw new IOException("Invalid HTTP header");
+            buffer[count++]=(byte)c;
+        }
+        throw new EOFException("Peer closed connection");
     }
+    private String line() throws IOException {return readHeaderLine(in,headerBuffer);}
     Reply request(SSLSocketFactory factory,String method,String path,byte[] body,String type,int timeout,int max) throws IOException {
         return request(factory,method,path,body,body==null?0:body.length,type,timeout,max);
     }
@@ -50,11 +57,11 @@ final class DirectTransport implements Closeable {
             if(!token.isEmpty())head+="Authorization: Bearer "+token+"\r\n";
             if(body!=null)head+="Content-Type: "+type+"\r\nContent-Length: "+bodyLength+"\r\n";
             out.write((head+"\r\n").getBytes(StandardCharsets.US_ASCII));if(body!=null)out.write(body,0,bodyLength);out.flush();
-            String statusLine=line();if(!statusLine.matches("HTTP/1\\.[01] [0-9]{3}.*"))throw new IOException("Invalid response");int status=Integer.parseInt(statusLine.substring(9,12));
-            int length=-1;boolean mustClose=statusLine.startsWith("HTTP/1.0");int headers=0;
-            for(String h;(h=line()).length()!=0;){if(++headers>64)throw new IOException("Too many headers");int split=h.indexOf(':');if(split<1)throw new IOException("Invalid header");String k=h.substring(0,split).trim(),v=h.substring(split+1).trim();
+            String statusLine=line();if(!statusLine.matches("HTTP/1\\.[01] [2-5][0-9]{2}( .*)?"))throw new IOException("Invalid response");int status=Integer.parseInt(statusLine.substring(9,12));
+            int length=-1;boolean mustClose=statusLine.startsWith("HTTP/1.0");int headers=0,headerBytes=statusLine.length()+2;
+            for(String h;(h=line()).length()!=0;){headerBytes+=h.length()+2;if(++headers>64||headerBytes>32768)throw new IOException("Too many headers");int split=h.indexOf(':');if(split<1)throw new IOException("Invalid header");String k=h.substring(0,split),v=h.substring(split+1).trim();if(!k.matches("[A-Za-z0-9!#$%&'*+.^_`|~-]+"))throw new IOException("Invalid header name");
                 if(k.equalsIgnoreCase("Content-Length")){if(length!=-1||!v.matches("[0-9]{1,9}"))throw new IOException("Invalid length");length=Integer.parseInt(v);}
-                if(k.equalsIgnoreCase("Transfer-Encoding"))throw new IOException("Unsupported framing");if(k.equalsIgnoreCase("Connection")&&v.equalsIgnoreCase("close"))mustClose=true;
+                if(k.equalsIgnoreCase("Transfer-Encoding"))throw new IOException("Unsupported framing");if(k.equalsIgnoreCase("Connection"))for(String part:v.split(","))if(part.trim().equalsIgnoreCase("close"))mustClose=true;
             }
             if(length<0||length>max)throw new IOException("Invalid response length");byte[] result=new byte[length];new DataInputStream(in).readFully(result);lastUsed=System.nanoTime();if(mustClose)close();return new Reply(status,result);
         }catch(IOException|RuntimeException e){close();throw e;}

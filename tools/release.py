@@ -16,13 +16,18 @@ import zipfile
 from engine_asset import PRODUCTION_RAW_SHA256
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'giteshkukreja19/DropShelf_Native_Connect'
-VERSION, BUILD, ENGINE = '1.1.0', '73', '0.43.0'
+VERSION, BUILD, ENGINE = '1.2.0', '81', '0.44.0'
 PACKAGE = 'com.boski.dropshelf.connect.native.beta'
-# The production-signed package already verified by Main and Sharing preflight.
-METADATA_SHA = '920dab25e0b00fb48d398209fd36024cd8daf1ca94bc1eada31c80e79daf113c'
+# Freeze the reviewed 0.44.0 candidate metadata. Production signing is local.
+METADATA_SHA = '8e34314e8ff7479ef60a9a4d666e274fffd5b5ea6753664818115ac2270b05a2'
 FROZEN = {'core/server.py':'5e1317e8c6b69f2edcbc4c3bea788d9976e12e20a03cee34adeff526b5ef7279',
           'core/compat/server-0.42.0.py':'8e01ea462f99372ddb55c1446cb8a371adacdc56397e98d015aff2edb76af3c5',
           'integration/manifest-v1.json':'b0ccf01b45a1540c3a1cb68b8d4279250456a126bbc31ffb3a249f7839a8d002'}
+ENGINE_PAYLOAD = {'server.py': 'core/candidates/server-0.44.0.py', 'manifest-v1.json': 'core/candidates/manifest-0.44.0.json'}
+FROZEN.update({
+    'core/candidates/server-0.44.0.py': '8ea92476d9d32c514cd5af18c5bf3b6dc295d78823e50be90fc35d489cbbcfd7',
+    'core/candidates/manifest-0.44.0.json': '0839966fc4f2696dd631803a2c4d2f5c5cdb9c63e08fd4c44749290a29e7a3e4',
+})
 DMG = f'DropShelf-Connect-{VERSION}.dmg'
 APK = f'DropShelf-Connect-Android-{VERSION}-debug.apk'
 ENGINE_ZIP = f'Connect-Engine-{ENGINE}.zip'
@@ -52,10 +57,10 @@ def check_source():
 def verify_engine(package):
     sys.path.insert(0, str(ROOT/'integration'))
     from verify_package import verify
-    _, metadata_hash = verify(package, ROOT/'integration/trust/connect-public.pem', ENGINE, '0.42.0', PRODUCTION_RAW_SHA256)
-    if metadata_hash != METADATA_SHA: raise ValueError('Engine differs from the already approved production package')
+    _, metadata_hash = verify(package, ROOT/'integration/trust/connect-public.pem', ENGINE, '0.43.0', PRODUCTION_RAW_SHA256)
+    if metadata_hash != METADATA_SHA: raise ValueError('Engine differs from the frozen 0.44.0 candidate')
     with zipfile.ZipFile(package) as z:
-        for name, source in [('server.py','core/server.py'),('manifest-v1.json','integration/manifest-v1.json')]:
+        for name, source in ENGINE_PAYLOAD.items():
             if hashlib.sha256(z.read(name)).hexdigest() != FROZEN[source]: raise ValueError('Frozen package payload mismatch')
         return z.read('release.json'), z.read('release.sig')
 
@@ -136,7 +141,7 @@ def publish():
     existing=subprocess.run(['git','rev-parse','--verify',tag],cwd=ROOT,capture_output=True,text=True)
     if existing.returncode==0: raise ValueError('Release tag already exists; review manually rather than overwrite')
     run('git','push','origin','main'); run('git','tag',tag); run('git','push','origin',tag)
-    run('gh','release','create',tag,*[OUT/n for n in ASSETS],OUT/'SHA256SUMS.txt','--repo',REPO,'--verify-tag','--title',f'DropShelf Connect {tag}','--notes-file',ROOT/'docs/releases/1.1.0.md','--prerelease','--draft')
+    run('gh','release','create',tag,*[OUT/n for n in ASSETS],OUT/'SHA256SUMS.txt','--repo',REPO,'--verify-tag','--title',f'DropShelf Connect {tag}','--notes-file',ROOT/'docs/releases/1.2.0.md','--prerelease','--draft')
     run('gh','release','edit',tag,'--repo',REPO,'--draft=false','--prerelease')
 
 def main():

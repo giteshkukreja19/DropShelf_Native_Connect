@@ -201,6 +201,7 @@ public final class ConnectionService extends Service {
             nextRetry=0;nextPoll=SystemClock.elapsedRealtime()+ConnectionPolicy.backgroundInterval(autoClipboard,autoReceive,emptyPolls);
             if(ConnectionPolicy.paused()){report(ConnectionPolicy.label());DirectTransport t=transport;if(t!=null)t.close();transport=null;return;}
             report("Connected in background · "+(directRequired?"Direct Wi-Fi":"Local Wi-Fi")+(autoReceive?"":" · Auto receive off"));
+            if(beat.optInt("deviceTelemetryAPI",0)==1)DeviceTelemetry.publish(this,p,()->permitted(p)&&!ConnectionPolicy.paused(),body->new JSONObject(new String(req(p,n,"POST","/v1/device-telemetry",body.toString().getBytes(StandardCharsets.UTF_8)),StandardCharsets.UTF_8)));
             if(autoClipboard&&p.permanent&&permitted(p)&&!ClipboardSync.sendingFromNotification&&ClipboardSync.unlocked(this)){
                 try { ClipboardDelivery.poll(this,AutoClipboard.identity(p),beat.optInt("clipboardAPI",1)>=2,()->permitted(p)&&autoClipboard&&!ConnectionPolicy.paused()&&!ClipboardSync.sendingFromNotification&&ClipboardSync.unlocked(this),(method,path,body)->new JSONObject(new String(req(p,n,method,path,body==null?null:body.toString().getBytes(StandardCharsets.UTF_8)),StandardCharsets.UTF_8))); }catch(Exception ignored){ /* Optional clipboard channel. */ }
             }

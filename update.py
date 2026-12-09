@@ -15,14 +15,14 @@ if not args.output_app and subprocess.run(['pgrep','-x','DropShelfConnectNative'
 with tempfile.TemporaryDirectory(prefix='dropshelf-share-beta-') as temp:
     app=pathlib.Path(temp)/dest.name; c=app/'Contents'; (c/'MacOS').mkdir(parents=True); (c/'Resources').mkdir()
     shutil.copy2(root/'core'/'compat'/'server-0.42.0.py',c/'Resources'/'server.py')
-    info={'CFBundleExecutable':'DropShelfConnectNative','CFBundleIdentifier':'com.boski.dropshelf.connect.native.beta','CFBundleName':'DropShelf Connect Native','CFBundleDisplayName':'DropShelf Connect Native','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.1.0','CFBundleVersion':'73','LSMinimumSystemVersion':'14.0','NSLocationUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocationWhenInUseUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocalNetworkUsageDescription':'Find and transfer files with your paired Android device.','NSBonjourServices':['_dsconnect._tcp','_dspair._tcp'],'SharePython':sys.executable,'NSHighResolutionCapable':True,'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True}}
+    info={'CFBundleExecutable':'DropShelfConnectNative','CFBundleIdentifier':'com.boski.dropshelf.connect.native.beta','CFBundleName':'DropShelf Connect Native','CFBundleDisplayName':'DropShelf Connect Native','CFBundlePackageType':'APPL','CFBundleShortVersionString':'1.2.0','CFBundleVersion':'81','LSMinimumSystemVersion':'14.0','NSLocationUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocationWhenInUseUsageDescription':'Find and join your trusted phone’s private Wi-Fi network.','NSLocalNetworkUsageDescription':'Find and transfer files with your paired Android device.','NSBonjourServices':['_dsconnect._tcp','_dspair._tcp'],'SharePython':sys.executable,'NSHighResolutionCapable':True,'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True}}
     info['NSServices']=[{'NSMenuItem':{'default':'Copy to DropShelf Phone'},'NSMessage':'copyToPhone','NSPortName':'DropShelf Connect Native','NSSendTypes':['public.utf8-plain-text','NSStringPboardType']} ]
     for name in ('ConnectLight.png','ConnectDark.png','DropShelfConnect.icns'):
         shutil.copy2(root/'brand'/name,c/'Resources'/name)
     info['CFBundleIconFile']='DropShelfConnect.icns'
     with (c/'Info.plist').open('wb') as f: plistlib.dump(info,f)
     arch=platform.machine(); arch={'aarch64':'arm64','AMD64':'x86_64'}.get(arch,arch)
-    subprocess.run(['xcrun','swiftc','-swift-version','5','-parse-as-library','-O','-target',arch+'-apple-macos14.0',str(root/'mac'/'Main.swift'),str(root/'mac'/'ReceivedFiles.swift'),str(root/'mac'/'RefreshCadence.swift'),str(root/'mac'/'ClipboardPrivacy.swift'),str(root/'mac'/'EngineStartupPolicy.swift'),str(root/'integration'/'EngineTrustPolicy.swift'),str(root/'integration'/'SharedEngineSelection.swift'),str(root/'mac'/'ReleaseCheck.swift'),str(root/'integration'/'ConnectManifest.swift'),str(root/'integration'/'ConnectManifestView.swift'),'-o',str(c/'MacOS'/'DropShelfConnectNative')],check=True)
+    subprocess.run(['xcrun','swiftc','-swift-version','5','-parse-as-library','-O','-target',arch+'-apple-macos14.0',str(root/'mac'/'Main.swift'),str(root/'mac'/'MultiDevicePolicy.swift'),str(root/'mac'/'ReceivedFiles.swift'),str(root/'mac'/'RefreshCadence.swift'),str(root/'mac'/'ClipboardPrivacy.swift'),str(root/'mac'/'ClipboardHistory.swift'),str(root/'mac'/'EngineStartupPolicy.swift'),str(root/'integration'/'EngineTrustPolicy.swift'),str(root/'integration'/'SharedEngineSelection.swift'),str(root/'mac'/'ReleaseCheck.swift'),str(root/'integration'/'ConnectManifest.swift'),str(root/'integration'/'ConnectManifestView.swift'),'-o',str(c/'MacOS'/'DropShelfConnectNative')],check=True)
     subprocess.run(['codesign','--force','--sign','-','--identifier','com.boski.dropshelf.connect.native.beta',str(app)],check=True)
     if dest.is_symlink(): sys.exit("Refusing to replace a symlink.")
     if dest.exists():
@@ -57,6 +57,6 @@ with tempfile.TemporaryDirectory(prefix='dropshelf-share-beta-') as temp:
         print('Previous version archived:',backup)
     else: shutil.copytree(app,dest)
 installed=plistlib.loads((dest/'Contents/Info.plist').read_bytes())
-if installed.get('CFBundleShortVersionString')!='1.1.0': sys.exit('Installed version mismatch; check backup and retry.')
+if installed.get('CFBundleShortVersionString')!='1.2.0': sys.exit('Installed version mismatch; check backup and retry.')
 print('Built:' if args.output_app else 'Installed:',dest,'version',installed['CFBundleShortVersionString'])
 if not args.output_app: subprocess.run(['open',str(dest)],check=True)
