@@ -14,7 +14,7 @@ final class ClientSafety {
         return groups==4;
     }
     static boolean pairing(String host,int port,String pin,String invite,String service){
-        return ipv4(host)&&port>0&&port<=65535&&pin!=null&&pin.matches("[a-f0-9]{64}")&&invite!=null&&invite.matches("[A-Za-z0-9_-]{43}")&&service!=null&&service.matches("DSConnect-[a-f0-9]{12}");
+        return ipv4(host)&&port>0&&port<=65535&&pin!=null&&pin.matches("[a-f0-9]{64}")&&invite!=null&&invite.matches("(?:[A-Za-z0-9_-]{43}|[A-Z2-7]{12})")&&service!=null&&service.matches("DSConnect-[a-f0-9]{12}");
     }
     static boolean request(String host,int port,String method,String path,String token,String label,String type,boolean hasBody){
         if(!ipv4(host)||port<1||port>65535||method==null||!method.matches("GET|POST|PUT")||path==null||path.length()>4096||!path.startsWith("/v1/")||token==null||!token.matches("[A-Za-z0-9_-]{0,256}")||label==null||!label.matches("[A-Za-z0-9 -]{1,64}"))return false;

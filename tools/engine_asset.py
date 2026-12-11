@@ -23,6 +23,26 @@ def build_engine_asset(root, private_key, public_key, engine_version="0.43.0"):
                                (manifest, '0839966fc4f2696dd631803a2c4d2f5c5cdb9c63e08fd4c44749290a29e7a3e4')):
             if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 raise ValueError('Reviewed 0.44.0 payload changed: ' + path.name)
+    if engine_version == '0.46.0':
+        for path, expected in ((script, '1051c9f98d064014d002325bc87386dfc9d16d3808e0573e7263fc2205ae5aa5'),
+                               (manifest, 'f3f8708424a5a39ab068d5862d39ccc2f9cd8ce157b247185717469f09c39d1c')):
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError('Reviewed 0.46.0 payload changed: ' + path.name)
+    if engine_version == '0.47.0':
+        for path, expected in ((script, '145fb0b78359b1631611881dc0307480e89149b80d8286db281b7e89d46d410e'),
+                               (manifest, '3bdcb0cc788248371e7c46636d79403ad7f6a8202cb861157332fba7ec0e13eb')):
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError('Reviewed 0.47.0 payload changed: ' + path.name)
+    if engine_version == '0.48.0':
+        for path, expected in ((script, '5f9b1106a896af74420a721cc4b46a429a58f61ad787ed769b149abea33a9557'),
+                               (manifest, '3f21f2b6715be11cabd80f4435a82c020781762c5969188c4b618bd61a19d845')):
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError('Reviewed 0.48.0 payload changed: ' + path.name)
+    if engine_version == '0.49.0':
+        for path, expected in ((script, 'd2c0bebb554ebe271704038f4314ede035f35db4532077982f4c50ecc8ff97a9'),
+                               (manifest, '3e9f5c4a26d48aa26578fbf8a54c6df587bfd1592c9b966a1d51757d63c3a8e6')):
+            if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+                raise ValueError('Reviewed 0.49.0 payload changed: ' + path.name)
     version=json.loads(manifest.read_text())['engineVersion']
     if version != engine_version: raise ValueError('Manifest version mismatch')
     if not re.fullmatch(r'(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})',version) or version=='0.0.0':raise ValueError('Invalid engine version')
@@ -45,6 +65,6 @@ def build_engine_asset(root, private_key, public_key, engine_version="0.43.0"):
         else: pkg.replace(output)
     return output
 if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--private-key',type=pathlib.Path,required=True);p.add_argument('--public-key',type=pathlib.Path,required=True);p.add_argument('--engine-version',choices=['0.43.0','0.44.0'],default='0.43.0');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--private-key',type=pathlib.Path,required=True);p.add_argument('--public-key',type=pathlib.Path,required=True);p.add_argument('--engine-version',choices=['0.43.0','0.44.0','0.46.0','0.47.0','0.48.0','0.49.0'],default='0.43.0');a=p.parse_args()
     try: print(build_engine_asset(ROOT,a.private_key,a.public_key,a.engine_version))
     except Exception as e:sys.exit(str(e))

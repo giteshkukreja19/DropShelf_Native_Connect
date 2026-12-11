@@ -3,12 +3,13 @@ import Foundation
     static func main() throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let expectedVersion = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "0.43.0"
-        let legacy = try ConnectManifest.validated(data, expectedVersion: expectedVersion)
+        var raw = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        raw.removeValue(forKey: "pages")
+        let legacy = try ConnectManifest.validated(JSONSerialization.data(withJSONObject: raw), expectedVersion: expectedVersion)
         precondition(legacy.resolvedPages.count == legacy.sections.count)
         precondition(legacy.allowsEngineAction("engine.checkHealth"))
         precondition(!legacy.allowsEngineAction("engine.unknown"))
         precondition(!legacy.allowsEngineAction("host.openLogs"))
-        var raw = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         let page: [String: Any] = ["id":"pageAll", "title":"All controls", "sectionIDs":legacy.sections.map(\.id)]
         raw["pages"] = [page]
         let grouped = try ConnectManifest.validated(JSONSerialization.data(withJSONObject: raw), expectedVersion: expectedVersion)

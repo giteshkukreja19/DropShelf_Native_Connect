@@ -7,8 +7,8 @@ import Glibc
 @main struct EngineStartupPolicyTest {
     static func main() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        let dir = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false,attributes:[.posixPermissions:0o700])
         defer { try? fm.removeItem(at: dir) }
         let lock = dir.appendingPathComponent("instance.lock")
         precondition(EngineStartupPolicy.lockState(lock.path) == .available)
@@ -35,23 +35,23 @@ import Glibc
         precondition(!accepts(running:false))
         precondition(!accepts(cancelled:true))
         precondition(!accepts(selected:false))
-        let hostPath = dir.appendingPathComponent(EngineHostLaunchLease.filename).path
-        var hostA = EngineHostLaunchLease.acquire(state:dir)
-        var hostB = EngineHostLaunchLease.acquire(state:dir)
+        let hostPath = dir.appendingPathComponent(ConnectHostLaunchLease.filename).path
+        var hostA = (try? ConnectHostLaunchLease.acquire(state:dir,exclusive:false))
+        var hostB = (try? ConnectHostLaunchLease.acquire(state:dir,exclusive:false))
         precondition(hostA != nil && hostB != nil)
         let coordinator = open(hostPath,O_RDWR | O_NOFOLLOW)
         precondition(coordinator >= 0)
         precondition(flock(coordinator,LOCK_EX | LOCK_NB) != 0)
         hostA = nil; hostB = nil
         precondition(flock(coordinator,LOCK_EX | LOCK_NB) == 0)
-        precondition(EngineHostLaunchLease.acquire(state:dir) == nil)
+        precondition((try? ConnectHostLaunchLease.acquire(state:dir,exclusive:false)) == nil)
         precondition(flock(coordinator,LOCK_UN) == 0); _ = close(coordinator)
-        precondition(EngineHostLaunchLease.acquire(state:dir) != nil)
+        precondition((try? ConnectHostLaunchLease.acquire(state:dir,exclusive:false)) != nil)
         try fm.setAttributes([.posixPermissions:0o644],ofItemAtPath:hostPath)
-        precondition(EngineHostLaunchLease.acquire(state:dir) == nil)
+        precondition((try? ConnectHostLaunchLease.acquire(state:dir,exclusive:false)) == nil)
         try fm.removeItem(atPath:hostPath)
         try fm.createSymbolicLink(atPath:hostPath,withDestinationPath:lock.path)
-        precondition(EngineHostLaunchLease.acquire(state:dir) == nil)
+        precondition((try? ConnectHostLaunchLease.acquire(state:dir,exclusive:false)) == nil)
         print("Engine startup policy passed")
     }
 }

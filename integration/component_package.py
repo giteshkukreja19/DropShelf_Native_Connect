@@ -10,11 +10,12 @@ MAX_SIZE=2*1024*1024
 def sha(data): return hashlib.sha256(data).hexdigest()
 def openssl(args): subprocess.run([os.environ.get('CONNECT_OPENSSL','openssl'),*args],check=True,stdout=subprocess.DEVNULL)
 def payload_paths(engine_version='0.43.0'):
-    if engine_version == '0.43.0':
-        return ROOT/'core/server.py', ROOT/'integration/manifest-v1.json'
-    if engine_version == '0.44.0':
-        return ROOT/'core/candidates/server-0.44.0.py', ROOT/'core/candidates/manifest-0.44.0.json'
-    raise ValueError('Unsupported engine source version')
+    # Preserve the published version allowlist; the 0.42 fallback is not a signed release.
+    if engine_version == '0.42.0': raise ValueError('Legacy fallback is not a signed release')
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('connect_shared_sources',ROOT/'tools/shared_sources.py')
+    sources=importlib.util.module_from_spec(spec); spec.loader.exec_module(sources)
+    return sources.engine_paths(engine_version, ROOT)
 
 def make(key,out,engine_version='0.43.0'):
     import runpy
@@ -63,7 +64,7 @@ def verify(key,package,minimum_version,stage=None):
 
 def main():
     p=argparse.ArgumentParser(); subs=p.add_subparsers(dest='cmd',required=True)
-    a=subs.add_parser('sign'); a.add_argument('--private-key',type=pathlib.Path,required=True); a.add_argument('--out',type=pathlib.Path,required=True); a.add_argument('--engine-version',choices=['0.43.0','0.44.0'],default='0.43.0')
+    a=subs.add_parser('sign'); a.add_argument('--private-key',type=pathlib.Path,required=True); a.add_argument('--out',type=pathlib.Path,required=True); a.add_argument('--engine-version',choices=['0.43.0','0.44.0','0.46.0','0.47.0','0.48.0','0.49.0'],default='0.43.0')
     a=subs.add_parser('verify'); a.add_argument('--public-key',type=pathlib.Path,required=True); a.add_argument('--package',type=pathlib.Path,required=True); a.add_argument('--minimum-version',required=True); a.add_argument('--stage',type=pathlib.Path)
     a=p.parse_args()
     if a.cmd=='sign': make(a.private_key,a.out,a.engine_version)

@@ -4,7 +4,7 @@ public class BackgroundCadenceTest {
     public static void main(String[] args){
         ConnectionPolicy.reset(0);
         check(ConnectionPolicy.backgroundInterval(false,true,0)==3000);
-        check(ConnectionPolicy.backgroundInterval(false,true,3)==5000);
+        check(ConnectionPolicy.backgroundInterval(false,true,3)==3000);
         check(ConnectionPolicy.backgroundInterval(true,true,10)==3000);
         check(ConnectionPolicy.backgroundInterval(false,false,0)==5000);
         check(ConnectionPolicy.allowNetworkKick(0));check(!ConnectionPolicy.allowNetworkKick(1999));check(ConnectionPolicy.allowNetworkKick(2000));

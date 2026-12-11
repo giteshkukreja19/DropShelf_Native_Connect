@@ -7,17 +7,17 @@ import Glibc
 
 // The transfer history records exact file paths. Never guess by filename:
 // duplicate received filenames can represent different transfers.
-enum ReceivedFiles {
+public enum ReceivedFiles {
     struct Failure: LocalizedError {
         let detail: String
         var errorDescription: String? { detail }
     }
-    static func inside(_ url: URL, _ root: URL) -> Bool {
+    public static func inside(_ url: URL, _ root: URL) -> Bool {
         let p = url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
         let r = root.standardizedFileURL.resolvingSymlinksInPath().pathComponents
         return p.count > r.count && Array(p.prefix(r.count)) == r
     }
-    static func source(path: String?, done: Bool, root: URL) throws -> URL {
+    public static func source(path: String?, done: Bool, root: URL) throws -> URL {
         guard done else { throw Failure(detail: "This transfer is not complete yet.") }
         guard let path = path, path.hasPrefix("/") else { throw Failure(detail: "The received file has no saved location.") }
         let url = URL(fileURLWithPath: path).standardizedFileURL
@@ -28,7 +28,7 @@ enum ReceivedFiles {
         guard info.isRegularFile == true, info.isSymbolicLink != true, fm.isReadableFile(atPath: url.path) else { throw Failure(detail: "The received file is not a readable regular file.") }
         return url
     }
-    static func export(_ source: URL, to destination: URL, protectedRoot: URL, replace: Bool) throws {
+    public static func export(_ source: URL, to destination: URL, protectedRoot: URL, replace: Bool) throws {
         let fm = FileManager.default
         let src = try self.source(path: source.path, done: true, root: protectedRoot)
         let dest = destination.standardizedFileURL
