@@ -31,21 +31,3 @@ enum EngineStartupPolicy {
     }
 }
 
-// Shared host lease: a coordinator must take the same file exclusively before
-// offline migration. Keep this descriptor until the host process exits.
-final class EngineHostLaunchLease {
-    static let filename = "engine-host-launch-v1.lock"
-    private let fd: Int32
-    private init(_ fd: Int32) { self.fd = fd }
-    deinit { _ = close(fd) }
-    static func acquire(state: URL) -> EngineHostLaunchLease? {
-        let path = state.appendingPathComponent(filename).path
-        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, mode_t(0o600))
-        guard fd >= 0 else { return nil }
-        var st = stat()
-        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG,
-              st.st_uid == getuid(), st.st_mode & 0o077 == 0, st.st_nlink == 1,
-              flock(fd, LOCK_SH | LOCK_NB) == 0 else { _ = close(fd); return nil }
-        return EngineHostLaunchLease(fd)
-    }
-}

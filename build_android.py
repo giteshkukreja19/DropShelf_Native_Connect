@@ -27,12 +27,16 @@ def verify_scanner_classes(apk):
     print("Verified scanner runtime class definitions in APK.")
 
 def import_brand():
-    # Use the supplied Connect brand, never overwrite it with the main app's icon.
-    for folder, name in [('drawable','ConnectLight'),('drawable-night','ConnectDark')]:
+    # Resolve both canonical icons and verify their hashes before modifying resources.
+    sys.path.insert(0,str(ROOT/'tools'))
+    from shared_sources import resource_path
+    sources=[(folder,resource_path(name+'.png',ROOT)) for folder,name in
+             [('drawable','ConnectLight'),('drawable-night','ConnectDark')]]
+    for folder,source in sources:
         out=ROOT/'android/app/src/main/res'/folder
         out.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(source,out/'ic_dropshelf.png')
         (out/'ic_dropshelf.xml').unlink(missing_ok=True)
-        shutil.copy2(ROOT/'brand'/(name+'.png'),out/'ic_dropshelf.png')
 
 def main():
     import_brand()
@@ -86,7 +90,7 @@ def main():
             proc=subprocess.Popen([str(executable),'--no-daemon','--console=plain',':app:assembleDebug'],cwd=ROOT/'android',env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
             for line in proc.stdout:print(line,end='');f.write(line);f.flush()
             if proc.wait()!=0:sys.exit(f'Android build failed. Send {log}')
-    src=ROOT/'android/app/build/outputs/apk/debug/app-debug.apk'; out=ROOT/'DropShelf-Connect-Android-1.2.0-debug.apk'
+    src=ROOT/'android/app/build/outputs/apk/debug/app-debug.apk'; out=ROOT/'DropShelf-Connect-Android-1.4.30-debug.apk'
     if not src.is_file():sys.exit('APK output not found.')
     verify_scanner_classes(src)
     shutil.copy2(src,out);print('APK:',out)

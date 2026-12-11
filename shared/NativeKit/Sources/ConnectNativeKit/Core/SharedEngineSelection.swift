@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import CryptoKit
 import Darwin
@@ -9,7 +10,6 @@ struct SharedEngineSelection: Equatable {
     let script: URL
     let payloadSHA256: String?
     let metadataSHA256: String?
-    private struct Selector: Decodable { let schema: Int; let phase: String; let version: String; let digest: String? }
     private struct Metadata: Decodable {
         let format: Int; let component: String; let version: String
         let uiSchema: Int; let adminAPI: Int; let peerProtocol: Int; let stateFormat: Int
@@ -37,24 +37,11 @@ struct SharedEngineSelection: Equatable {
         return bytes
     }
     static func matches(state: URL, version: String, digest: String?) -> Bool {
-        let pointer = state.appendingPathComponent("engine-selection-v1.json")
-        var st = stat()
-        if lstat(pointer.path,&st) != 0 { return errno == ENOENT && version == EngineTrustPolicy.activeBaseline && digest == nil }
-        guard let data=try? read(pointer,max:4096), let s=try? JSONDecoder().decode(Selector.self,from:data) else { return false }
-        return s.schema == 1 && s.phase == "active" && s.version == version && s.digest == digest
+        ConnectSharedSelection.matches(state:state,version:version,digest:digest)
     }
     static func load(state: URL, bundled: URL) throws -> Self {
         try directory(state)
-        let pointer = state.appendingPathComponent("engine-selection-v1.json")
-        var st = stat()
-        if lstat(pointer.path,&st) != 0 {
-            guard errno == ENOENT else { throw Failure.invalid }
-            return Self(version:EngineTrustPolicy.activeBaseline,script:bundled,payloadSHA256:nil,metadataSHA256:nil)
-        }
-        let selector = try JSONDecoder().decode(Selector.self,from:read(pointer,max:4096))
-        guard selector.schema == 1 else { throw Failure.invalid }
-        if selector.phase == "blocked" { throw Failure.maintenance }
-        guard selector.phase == "active" else { throw Failure.invalid }
+        let selector=try ConnectSharedSelection.load(state:state)
         if selector.version == EngineTrustPolicy.activeBaseline && selector.digest == nil {
             return Self(version:selector.version,script:bundled,payloadSHA256:nil,metadataSHA256:nil)
         }
@@ -78,3 +65,5 @@ struct SharedEngineSelection: Equatable {
         return Self(version:m.version,script:script,payloadSHA256:scriptHash,metadataSHA256:digest)
     }
 }
+
+#endif

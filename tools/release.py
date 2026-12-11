@@ -16,7 +16,7 @@ import zipfile
 from engine_asset import PRODUCTION_RAW_SHA256
 ROOT = Path(__file__).resolve().parents[1]
 REPO = 'giteshkukreja19/DropShelf_Native_Connect'
-VERSION, BUILD, ENGINE = '1.2.0', '81', '0.44.0'
+VERSION, BUILD, ENGINE = '1.2.2', '83', '0.44.0'
 PACKAGE = 'com.boski.dropshelf.connect.native.beta'
 # Freeze the reviewed 0.44.0 candidate metadata. Production signing is local.
 METADATA_SHA = '8e34314e8ff7479ef60a9a4d666e274fffd5b5ea6753664818115ac2270b05a2'
@@ -47,6 +47,7 @@ def run(*args, capture=False):
 def git(*args): return run('git', *args, capture=True)
 
 def check_source():
+    if (ROOT/'shared/contract.json').exists(): raise ValueError('Historical 1.2.2 release workflow is frozen. Layer 0 uses signed component packaging; no release authorized.')
     for path, sha in FROZEN.items():
         if digest(ROOT/path) != sha: raise ValueError(f'Frozen engine mismatch: {path}')
     gradle = (ROOT/'android/app/build.gradle').read_text()
@@ -141,7 +142,7 @@ def publish():
     existing=subprocess.run(['git','rev-parse','--verify',tag],cwd=ROOT,capture_output=True,text=True)
     if existing.returncode==0: raise ValueError('Release tag already exists; review manually rather than overwrite')
     run('git','push','origin','main'); run('git','tag',tag); run('git','push','origin',tag)
-    run('gh','release','create',tag,*[OUT/n for n in ASSETS],OUT/'SHA256SUMS.txt','--repo',REPO,'--verify-tag','--title',f'DropShelf Connect {tag}','--notes-file',ROOT/'docs/releases/1.2.0.md','--prerelease','--draft')
+    run('gh','release','create',tag,*[OUT/n for n in ASSETS],OUT/'SHA256SUMS.txt','--repo',REPO,'--verify-tag','--title',f'DropShelf Connect {tag}','--notes-file',ROOT/'docs/releases/1.2.2.md','--prerelease','--draft')
     run('gh','release','edit',tag,'--repo',REPO,'--draft=false','--prerelease')
 
 def main():

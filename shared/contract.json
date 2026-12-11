@@ -1,0 +1,242 @@
+{
+  "schema": 1,
+  "sourceKitVersion": "1.0.0-rc2-engine050-rc1",
+  "productionActivation": false,
+  "reviewedEngine": "0.49.0",
+  "bundledCompatibilityEngine": "0.42.0",
+  "engineContract": {
+    "format": 1,
+    "adminAPI": 1,
+    "peerProtocol": 1,
+    "stateFormat": 1,
+    "uiSchema": 1
+  },
+  "engineSources": {
+    "0.42.0": {
+      "server": "core/compat/server-0.42.0.py",
+      "manifest": "core/compat/manifest-v1-0.42.0.json",
+      "sha256": {
+        "server": "8e01ea462f99372ddb55c1446cb8a371adacdc56397e98d015aff2edb76af3c5",
+        "manifest": "70d3885661efeee08a4d2b07a582fa1939e3608e61fd50eee5a281a10d177bff"
+      }
+    },
+    "0.43.0": {
+      "server": "core/server.py",
+      "manifest": "integration/manifest-v1.json",
+      "sha256": {
+        "server": "5e1317e8c6b69f2edcbc4c3bea788d9976e12e20a03cee34adeff526b5ef7279",
+        "manifest": "b0ccf01b45a1540c3a1cb68b8d4279250456a126bbc31ffb3a249f7839a8d002"
+      }
+    },
+    "0.44.0": {
+      "server": "core/candidates/server-0.44.0.py",
+      "manifest": "core/candidates/manifest-0.44.0.json",
+      "sha256": {
+        "server": "8ea92476d9d32c514cd5af18c5bf3b6dc295d78823e50be90fc35d489cbbcfd7",
+        "manifest": "0839966fc4f2696dd631803a2c4d2f5c5cdb9c63e08fd4c44749290a29e7a3e4"
+      }
+    },
+    "0.46.0": {
+      "server": "core/candidates/server-0.46.0.py",
+      "manifest": "core/candidates/manifest-0.46.0.json",
+      "sha256": {
+        "server": "1051c9f98d064014d002325bc87386dfc9d16d3808e0573e7263fc2205ae5aa5",
+        "manifest": "f3f8708424a5a39ab068d5862d39ccc2f9cd8ce157b247185717469f09c39d1c"
+      },
+      "activationNote": "Legacy frozen payload: nested uiV2 engineVersion is 0.45.0; strict hosts reject. Do not re-sign or activate."
+    },
+    "0.47.0": {
+      "server": "core/candidates/server-0.47.0.py",
+      "manifest": "core/candidates/manifest-0.47.0.json",
+      "sha256": {
+        "server": "145fb0b78359b1631611881dc0307480e89149b80d8286db281b7e89d46d410e",
+        "manifest": "3bdcb0cc788248371e7c46636d79403ad7f6a8202cb861157332fba7ec0e13eb"
+      }
+    },
+    "0.48.0": {
+      "server": "core/candidates/server-0.48.0.py",
+      "manifest": "core/candidates/manifest-0.48.0.json",
+      "sha256": {
+        "server": "5f9b1106a896af74420a721cc4b46a429a58f61ad787ed769b149abea33a9557",
+        "manifest": "3f21f2b6715be11cabd80f4435a82c020781762c5969188c4b618bd61a19d845"
+      }
+    },
+    "0.49.0": {
+      "server": "core/candidates/server-0.49.0.py",
+      "manifest": "core/candidates/manifest-0.49.0.json",
+      "sha256": {
+        "server": "d2c0bebb554ebe271704038f4314ede035f35db4532077982f4c50ecc8ff97a9",
+        "manifest": "3e9f5c4a26d48aa26578fbf8a54c6df587bfd1592c9b966a1d51757d63c3a8e6"
+      }
+    }
+  },
+  "nativeKit": {
+    "path": "shared/NativeKit",
+    "sources": [
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/AdminWireModels.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ClipboardFlow.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ClipboardHistory.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ClipboardPrivacy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ConnectHostLaunchBarrier.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ConnectSelectionPolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ConnectSharedSelection.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/EngineReleaseCatalog.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/EngineStartupPolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/EngineTrustPolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/Layer1DeviceControls.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/MultiDevicePolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/QueueSubmission.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ReceivedFiles.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/RefreshCadence.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/ReleaseCheck.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/RemoteCatalog.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/RichClipboardPolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/SharedConnectDescriptor.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/SharedEngineSelection.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Core/WatchFolderPolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Manifest/ConnectManifest.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Manifest/ConnectManifestV2.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Sharing/DirectShareCoordinator.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Sharing/ShareInbox.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Sharing/ShareServiceInput.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Sharing/SystemShareArchive.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/AdminTransport.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/BluetoothOfflineController.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/BluetoothRecord.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/BluetoothTLSBridge.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/ConnectBluetoothHostPolicy.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/NetworkStability.swift",
+      "shared/NativeKit/Sources/ConnectNativeKit/Transport/TransportSelectionPolicy.swift"
+    ],
+    "mainBaseline": {
+      "BluetoothTLSBridge.swift": "4a42fb22d4a63ea0497b787938fdfb6c3fff1390e9cd0e498a3f998ff1d67887",
+      "ReceivedFiles.swift": "65f62a45deb219177c01c3b0672f218eefa91ab3a5f1aba753c7cde014ad8c75",
+      "EngineTrustPolicy.swift": "ee25d9b9a48333ac008af7bbb934ef36c38a6165d00dfe7149eabe90508b86ce",
+      "BluetoothOfflineController.swift": "587ca60e63df9d044539c229b154d35ee652c7b09cc0fb3b89b277c726674f50",
+      "ConnectManifest.swift": "47fab9ef744c2d8dafc3330d4b380f4a7e553488312e9b811f950f3e6bfb45aa",
+      "EngineReleaseCatalog.swift": "5f4e35d5b5fce5974eeb3094b9b3ee4bce033954df2aade59f300657b45cfa2a",
+      "RefreshCadence.swift": "a1323c5e08837821da65ba2ed26b71e8e20fce96e642300e0c9b187f4558b683",
+      "SystemShareArchive.swift": "659b80660d4b3a956d9e264748e487ad226e28d721d556fed044042ee727b1a2"
+    },
+    "standaloneAdapter": [
+      "mac/Main.swift",
+      "mac/ShareInboxHost.swift",
+      "integration/ConnectManifestView.swift"
+    ],
+    "extensionSources": [
+      "shared/NativeKit/Sources/ConnectNativeKit/Sharing/ShareInbox.swift",
+      "shared/NativeKit/Extension/ShareViewController.swift"
+    ],
+    "mainGeneratedSources": [
+      "AdminTransport.swift",
+      "AdminWireModels.swift",
+      "BluetoothOfflineController.swift",
+      "BluetoothTLSBridge.swift",
+      "ClipboardFlow.swift",
+      "ClipboardHistory.swift",
+      "ClipboardPrivacy.swift",
+      "ConnectBluetoothHostPolicy.swift",
+      "ConnectHostLaunchBarrier.swift",
+      "ConnectManifest.swift",
+      "ConnectManifestV2.swift",
+      "ConnectSelectionPolicy.swift",
+      "ConnectSharedSelection.swift",
+      "DirectShareCoordinator.swift",
+      "EngineReleaseCatalog.swift",
+      "EngineTrustPolicy.swift",
+      "Layer1DeviceControls.swift",
+      "MultiDevicePolicy.swift",
+      "NetworkStability.swift",
+      "QueueSubmission.swift",
+      "ReceivedFiles.swift",
+      "RefreshCadence.swift",
+      "RemoteCatalog.swift",
+      "RichClipboardPolicy.swift",
+      "ShareInbox.swift",
+      "ShareServiceInput.swift",
+      "SharedConnectDescriptor.swift",
+      "SystemShareArchive.swift",
+      "TransportSelectionPolicy.swift",
+      "WatchFolderPolicy.swift"
+    ],
+    "mainNativeActivation": false,
+    "groups": {
+      "Transport": [
+        "BluetoothOfflineController",
+        "BluetoothRecord",
+        "BluetoothTLSBridge",
+        "NetworkStability",
+        "TransportSelectionPolicy",
+        "AdminTransport",
+        "ConnectBluetoothHostPolicy"
+      ],
+      "Core": [
+        "ClipboardHistory",
+        "ClipboardPrivacy",
+        "EngineReleaseCatalog",
+        "EngineStartupPolicy",
+        "EngineTrustPolicy",
+        "MultiDevicePolicy",
+        "ReceivedFiles",
+        "RefreshCadence",
+        "ReleaseCheck",
+        "SharedEngineSelection",
+        "ClipboardFlow",
+        "AdminWireModels",
+        "QueueSubmission",
+        "ConnectSelectionPolicy",
+        "ConnectHostLaunchBarrier",
+        "SharedConnectDescriptor",
+        "ConnectSharedSelection",
+        "Layer1DeviceControls",
+        "RemoteCatalog"
+      ],
+      "Manifest": [
+        "ConnectManifest",
+        "ConnectManifestV2"
+      ],
+      "Sharing": [
+        "ShareInbox",
+        "DirectShareCoordinator",
+        "ShareServiceInput",
+        "SystemShareArchive"
+      ]
+    }
+  },
+  "hostOwnership": {
+    "main": "production signing, updater, renderer, lifecycle, shelves",
+    "standalone": "development host",
+    "sharing": "engine, NativeKit, manifest, Android, shared tests"
+  },
+  "resources": {
+    "shared/Resources/ConnectLight.png": "82290a1e8594883390d846e708003772efd33510a985c3b0ac231d313ff8c346",
+    "shared/Resources/DropShelfConnect.icns": "e65c12b57fb6a75ac476161912eb04a984774c0ec2d1e44dcc958d4ccaa1b37d",
+    "shared/Resources/ConnectDark.png": "f50bb42921d4b3b887f600ef0f769fe28ee6a9d3e51b7e55f6f50001f03a5a5e"
+  },
+  "capabilityPolicy": {
+    "uiV2": "declarations only; host registration and engine API both required",
+    "unknown": "reject unsupported controls; never dispatch unregistered capability",
+    "extension": "native rebuild and signed App Group required",
+    "productionActivation": false,
+    "legacyPrivateWifiJoin": "disabled in both hosts pending authenticated switching validation",
+    "productionBluetooth": "retain Main verified selection gate; do not widen without signed acceptance"
+  },
+  "android": {
+    "source": "android/app",
+    "version": "1.4.30",
+    "protocol": 1
+  },
+  "developmentEngine": "0.49.0",
+  "developmentCandidates": {
+    "0.50.0": {
+      "server": "core/candidates/server-0.50.0.py",
+      "manifest": "core/candidates/manifest-0.50.0.json",
+      "sha256": {
+        "server": "fa048afe2925d11336da860ccdfa6cb5fba6726d0bad7a3461bdf4c7899ccbfa",
+        "manifest": "3a8cbf1354225da53120726e4f2a8a77a91214e5dbd28a49379924f18e29db79"
+      },
+      "productionActivation": false,
+      "note": "Consolidated Layers 0\u20132 stabilization RC1; engine payload still unsigned and not eligible for production activation."
+    }
+  }
+}

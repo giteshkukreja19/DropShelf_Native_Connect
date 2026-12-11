@@ -25,8 +25,8 @@ class ReleaseCandidateTests(unittest.TestCase):
             self.assertNotEqual(before[release.APK],after[release.APK])
             self.assertEqual(before[release.ENGINE_ZIP],after[release.ENGINE_ZIP])
     def test_release_names(self):
-        self.assertEqual(release.APK,'DropShelf-Connect-Android-1.2.0-debug.apk')
-        self.assertEqual(release.DMG,'DropShelf-Connect-1.2.0.dmg')
+        self.assertEqual(release.APK,'DropShelf-Connect-Android-1.2.2-debug.apk')
+        self.assertEqual(release.DMG,'DropShelf-Connect-1.2.2.dmg')
         self.assertEqual(release.ENGINE_ZIP,'Connect-Engine-0.44.0.zip')
 
 if __name__=='__main__': unittest.main()
